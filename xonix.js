@@ -21,6 +21,9 @@ var INITIAL_ENEMIES  = 3;
 var PLAYER_INTERVAL  = 3;
 var ENEMY_INTERVAL   = 4;
 
+var PLAYER_CHAR = 'X';
+var ENEMY_CHAR  = 'O';
+
 var grid;
 var player_x, player_y;
 var player_dir_x, player_dir_y;
@@ -174,7 +177,6 @@ function move_player() {
     var ny = player_y + player_dir_y;
     if (!in_bounds(nx, ny)) return;
 
-    // NEW: player-enemy collision
     for (var i = 0; i < enemies.length; i++) {
         if (enemies[i].x == nx && enemies[i].y == ny) {
             onDeath();
@@ -196,27 +198,22 @@ function move_player() {
     }
 }
 
-// FIXED: perpendicular-first bounce, randomize, skip trail in bounce
 function move_enemy(e) {
     var nx = e.x + e.dx;
     var ny = e.y + e.dy;
 
-    // Forward cell is trail  player dies
     if (in_bounds(nx, ny) && grid[ny][nx] == STATE_TRAIL) return 'hit_trail';
 
-    // Forward cell is uncaptured  move normally
     if (in_bounds(nx, ny) && grid[ny][nx] == STATE_UNCAPTURED) {
         e.x = nx; e.y = ny;
         return 'ok';
     }
 
-    // Blocked — bounce. Try perpendicular first, then reverse.
     var dirs = [
         [e.dx, -e.dy],
         [-e.dx, e.dy],
         [-e.dx, -e.dy]
     ];
-    // Randomize the two perpendicular options
     if (Math.random() < 0.5) {
         var tmp = dirs[0]; dirs[0] = dirs[1]; dirs[1] = tmp;
     }
@@ -224,7 +221,6 @@ function move_enemy(e) {
     for (var i = 0; i < dirs.length; i++) {
         var ddx = dirs[i][0], ddy = dirs[i][1];
         var tx = e.x + ddx, ty = e.y + ddy;
-        // Bounce skips trail cells (enemy prefers safe route, doesn't kill player)
         if (in_bounds(tx, ty) && grid[ty][tx] == STATE_UNCAPTURED) {
             e.dx = ddx; e.dy = ddy;
             e.x = tx; e.y = ty;
@@ -232,7 +228,6 @@ function move_enemy(e) {
         }
     }
 
-    // Truly trapped — stay put
     return 'ok';
 }
 
@@ -272,9 +267,9 @@ function onUpdate() {
     }
 
     for (var j = 0; j < enemies.length; j++) {
-        drawText('O', 12, GRID_X + enemies[j].x, GRID_Y + enemies[j].y);
+        drawText(ENEMY_CHAR, 12, GRID_X + enemies[j].x, GRID_Y + enemies[j].y);
     }
-    drawText('@', 10, GRID_X + player_x, GRID_Y + player_y);
+    drawText(PLAYER_CHAR, 16, GRID_X + player_x, GRID_Y + player_y);
 
     var pct = Math.floor((count_captured() * 100) / (GRID_W * GRID_H));
     drawText(' XONIX ', 14, 44, 0);
