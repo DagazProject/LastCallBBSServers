@@ -18,6 +18,8 @@ var MAX_INPUT_LEN   = 50;
 var STEP_LIMIT      = 500;
 var SIZE_LIMIT      = 10000;
 var DEPTH_LIMIT     = 500;
+var GROWTH_LIMIT    = 10;
+var STEPS_PER_FRAME = 3;
 
 var output_lines = [];
 var input_buffer = '';
@@ -25,6 +27,13 @@ var status_text  = '';
 var status_error = false;
 
 var custom_combinators = {};
+
+// Incremental reduction state
+var reduction_active    = false;
+var reduction_term      = null;
+var reduction_step      = 0;
+var reduction_prev_size = 0;
+var reduction_growth    = 0;
 
 function getName() { return 'SKI'; }
 
@@ -96,11 +105,7 @@ function parse(input) {
 
     function advance() {
         skip_ws();
-        if (pos < len) {
-            var c = input.charAt(pos);
-            pos++;
-            return c;
-        }
+        if (pos < len) { var c = input.charAt(pos); pos++; return c; }
         return null;
     }
 
@@ -136,17 +141,11 @@ function parse(input) {
                 if (sc >= 'A' && sc <= 'Z') { name += sc; scan++; }
                 else break;
             }
-            if (is_known_combinator(name)) {
-                pos = scan;
-                return mk_comb(name);
-            }
+            if (is_known_combinator(name)) { pos = scan; return mk_comb(name); }
             pos++;
             return mk_comb(c);
         }
-        if (c >= 'a' && c <= 'z') {
-            advance();
-            return mk_var(c);
-        }
+        if (c >= 'a' && c <= 'z') { advance(); return mk_var(c); }
         throw new Error("Invalid char: '" + c + "'");
     }
 
@@ -165,6 +164,19 @@ function term_to_string(t) {
 function term_arg_to_string(t) {
     if (t.k === 'a') return '(' + term_to_string(t) + ')';
     return t.n;
+}
+
+// ---------- Node counting ----------
+
+function term_size(t) {
+    var count = 0;
+    var stack = [t];
+    while (stack.length > 0) {
+        var n = stack.pop();
+        count++;
+        if (n.k === 'a') { stack.push(n.l); stack.push(n.r); }
+    }
+    return count;
 }
 
 // ---------- Reducer ----------
@@ -191,10 +203,8 @@ function substitute(term, params, values) {
     }
     if (term.k === 'c') return term;
     if (term.k === 'a') {
-        return mk_app(
-            substitute(term.l, params, values),
-            substitute(term.r, params, values)
-        );
+        return mk_app(substitute(term.l, params, values),
+                      substitute(term.r, params, values));
     }
     return term;
 }
@@ -252,55 +262,39 @@ function term_is_safe(t) {
         count++;
         if (count > SIZE_LIMIT) return false;
         if (d > DEPTH_LIMIT) return false;
-        if (n.k === 'a') {
-            stack.push([n.l, d + 1]);
-            stack.push([n.r, d + 1]);
-        }
+        if (n.k === 'a') { stack.push([n.l, d + 1]); stack.push([n.r, d + 1]); }
     }
     return true;
 }
 
 // ---------- Definition delimiter search ----------
 
-// Returns { pos, len } or null.
-// Priority:  :  (guaranteed to pass through onInput)
-//         then  -> (arrow)
-//         then  =  (equality)
 function find_definition_delimiter(s) {
     var depth, i, c;
 
-    // :  (colon, not at position 0 — that would be a command)
     depth = 0;
     for (i = 1; i < s.length; i++) {
         c = s.charAt(i);
         if (c === '(') { depth++; continue; }
         if (c === ')') { depth--; continue; }
-        if (depth === 0 && c === ':') {
-            return { pos: i, len: 1 };
-        }
+        if (depth === 0 && c === ':') return { pos: i, len: 1 };
     }
 
-    // ->
     depth = 0;
     for (i = 0; i < s.length - 1; i++) {
         c = s.charAt(i);
         if (c === '(') { depth++; continue; }
         if (c === ')') { depth--; continue; }
         if (depth !== 0) continue;
-        if (c === '-' && s.charAt(i + 1) === '>') {
-            return { pos: i, len: 2 };
-        }
+        if (c === '-' && s.charAt(i + 1) === '>') return { pos: i, len: 2 };
     }
 
-    // =
     depth = 0;
     for (i = 0; i < s.length; i++) {
         c = s.charAt(i);
         if (c === '(') { depth++; continue; }
         if (c === ')') { depth--; continue; }
-        if (depth === 0 && c === '=') {
-            return { pos: i, len: 1 };
-        }
+        if (depth === 0 && c === '=') return { pos: i, len: 1 };
     }
 
     return null;
@@ -323,9 +317,7 @@ function try_parse_definition(line) {
         if (c >= 'A' && c <= 'Z') { name += c; i++; }
         else break;
     }
-    if (name.length === 0) {
-        return { error: 'Definition must start with uppercase name' };
-    }
+    if (name.length === 0) return { error: 'Definition must start with uppercase name' };
 
     var params = [];
     while (i < left.length) {
@@ -340,9 +332,7 @@ function try_parse_definition(line) {
 
     for (var a = 0; a < params.length; a++) {
         for (var b = a + 1; b < params.length; b++) {
-            if (params[a] === params[b]) {
-                return { error: "Duplicate param '" + params[a] + "'" };
-            }
+            if (params[a] === params[b]) return { error: "Duplicate param '" + params[a] + "'" };
         }
     }
 
@@ -351,6 +341,79 @@ function try_parse_definition(line) {
     catch (e) { return { error: 'Body: ' + e.message }; }
 
     return { name: name, params: params, body: body };
+}
+
+// ---------- Incremental reduction ----------
+
+function finish_reduction() {
+    reduction_active = false;
+    reduction_term = null;
+    reduction_step = 0;
+    reduction_prev_size = 0;
+    reduction_growth = 0;
+    add_line('', COLOR_OUTPUT);
+}
+
+function start_reduction(term) {
+    add_wrapped('  ' + term_to_string(term), COLOR_OUTPUT);
+    reduction_active = true;
+    reduction_term = term;
+    reduction_step = 0;
+    reduction_prev_size = term_size(term);
+    reduction_growth = 0;
+    status_text = 'Reducing...';
+    status_error = false;
+}
+
+function reduction_step_once() {
+    if (!reduction_active) return;
+
+    if (!term_is_safe(reduction_term)) {
+        add_line('Term too large/complex, stopping', COLOR_ERROR);
+        var ts = term_to_string(reduction_term);
+        if (ts.length > 100) ts = ts.substring(0, 100) + '...';
+        add_line('  ' + ts, COLOR_OUTPUT);
+        status_text = 'Term too large';
+        status_error = true;
+        finish_reduction();
+        return;
+    }
+
+    var next = reduce_once(reduction_term);
+    if (!next) {
+        add_line('Result: ' + term_to_string(reduction_term) +
+                 ' (' + reduction_step + ' step' + (reduction_step === 1 ? '' : 's') + ')',
+                 COLOR_PROMPT);
+        status_text = 'Done (' + reduction_step + ' steps)';
+        status_error = false;
+        finish_reduction();
+        return;
+    }
+
+    reduction_step++;
+    var next_size = term_size(next);
+    if (next_size > reduction_prev_size) reduction_growth++;
+    else                                  reduction_growth = 0;
+    reduction_prev_size = next_size;
+
+    add_wrapped('=> ' + term_to_string(next), COLOR_OUTPUT);
+    reduction_term = next;
+
+    if (reduction_growth >= GROWTH_LIMIT) {
+        add_line('Term grew for ' + GROWTH_LIMIT + ' steps - abort', COLOR_ERROR);
+        add_line('Result: (aborted)', COLOR_PROMPT);
+        status_text = 'Growth abort';
+        status_error = true;
+        finish_reduction();
+        return;
+    }
+    if (reduction_step >= STEP_LIMIT) {
+        add_line('Step limit ' + STEP_LIMIT + ' (diverges?)', COLOR_ERROR);
+        status_text = 'Step limit';
+        status_error = true;
+        finish_reduction();
+        return;
+    }
 }
 
 // ---------- Line submission ----------
@@ -363,12 +426,16 @@ function submit_line() {
     if (line.charAt(0) === ':') {
         if (line === ':clear') {
             output_lines = [];
+            reduction_active = false;
+            reduction_term = null;
             status_text = 'Cleared';
             status_error = false;
             return;
         }
         if (line === ':reset') {
             custom_combinators = {};
+            reduction_active = false;
+            reduction_term = null;
             add_line('All custom definitions cleared', COLOR_PROMPT);
             status_text = 'Definitions cleared';
             status_error = false;
@@ -416,38 +483,7 @@ function submit_line() {
         return;
     }
 
-    add_wrapped('  ' + term_to_string(term), COLOR_OUTPUT);
-
-    var current = term;
-    var step = 0;
-    while (step < STEP_LIMIT) {
-        if (!term_is_safe(current)) {
-            add_line('Term too large/complex, stopping', COLOR_ERROR);
-            var ts = term_to_string(current);
-            if (ts.length > 100) ts = ts.substring(0, 100) + '...';
-            add_line('  ' + ts, COLOR_OUTPUT);
-            status_text = 'Term too large';
-            status_error = true;
-            return;
-        }
-        var next = reduce_once(current);
-        if (!next) break;
-        step++;
-        add_wrapped('=> ' + term_to_string(next), COLOR_OUTPUT);
-        current = next;
-    }
-
-    if (step >= STEP_LIMIT) {
-        add_line('Step limit ' + STEP_LIMIT + ' (diverges?)', COLOR_ERROR);
-        status_text = 'Step limit';
-        status_error = true;
-    } else {
-        add_line('Result: ' + term_to_string(current) +
-                 ' (' + step + ' step' + (step === 1 ? '' : 's') + ')', COLOR_PROMPT);
-        status_text = 'Done (' + step + ' steps)';
-        status_error = false;
-    }
-    add_line('', COLOR_OUTPUT);
+    start_reduction(term);
 }
 
 function show_help() {
@@ -463,6 +499,11 @@ function show_help() {
     add_line('', COLOR_OUTPUT);
     add_line('Name: uppercase  Params: lowercase', COLOR_OUTPUT);
     add_line('', COLOR_OUTPUT);
+    add_line('Limits:', COLOR_HINT);
+    add_line('  grows ' + GROWTH_LIMIT + ' steps in a row - abort', COLOR_HINT);
+    add_line('  ' + STEP_LIMIT + ' total steps - abort', COLOR_HINT);
+    add_line('  Enter during reduction = cancel', COLOR_HINT);
+    add_line('', COLOR_OUTPUT);
     add_line(':clear - clear output', COLOR_HINT);
     add_line(':reset - clear definitions', COLOR_HINT);
 }
@@ -475,6 +516,11 @@ function onConnect() {
     status_text = '';
     status_error = false;
     custom_combinators = {};
+    reduction_active = false;
+    reduction_term = null;
+    reduction_step = 0;
+    reduction_prev_size = 0;
+    reduction_growth = 0;
 
     add_line('SKI combinator calculus', COLOR_PROMPT);
     add_line('', COLOR_OUTPUT);
@@ -490,6 +536,16 @@ function onConnect() {
 }
 
 function onUpdate() {
+    if (reduction_active) {
+        for (var s = 0; s < STEPS_PER_FRAME && reduction_active; s++) {
+            reduction_step_once();
+        }
+        if (reduction_active) {
+            status_text = 'Reducing... step ' + reduction_step;
+            status_error = false;
+        }
+    }
+
     clearScreen();
 
     var total = output_lines.length;
@@ -515,6 +571,16 @@ function onUpdate() {
 }
 
 function onInput(key) {
+    // During reduction: Enter cancels, everything else is ignored
+    if (reduction_active) {
+        if (key === 10 || key === 13) {
+            reduction_active = false;
+            add_line('(cancelled)', COLOR_HINT);
+            finish_reduction();
+        }
+        return;
+    }
+
     if (key === 8) {
         if (input_buffer.length > 0) {
             input_buffer = input_buffer.substring(0, input_buffer.length - 1);
