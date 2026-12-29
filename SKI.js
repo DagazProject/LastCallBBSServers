@@ -1,20 +1,5 @@
 "use strict";
 
-/**
- * SKI combinator calculus interpreter for Last Call BBS
- *
- * Controls:
- *   a-z, A-Z, 0-9, (), space  — input characters
- *   Enter (10 or 13)          — evaluate
- *   Backspace (8)             — delete last char
- *   :help   :clear            — commands (type full word + Enter)
- *
- * Reduction rules (normal order, lazy):
- *   I x     -> x
- *   K x y   -> x
- *   S x y z -> x z (y z)
- */
-
 var COLOR_OUTPUT    = 14;
 var COLOR_INPUT     = 14;
 var COLOR_HINT      = 8;
@@ -23,7 +8,7 @@ var COLOR_PROMPT    = 15;
 var COLOR_SEPARATOR = 8;
 
 var SCREEN_WIDTH    = 54;
-var OUTPUT_LINES    = 17;   // rows 0..16
+var OUTPUT_LINES    = 17;
 var SEPARATOR_ROW   = 17;
 var INPUT_ROW       = 18;
 var HINT_ROW        = 19;
@@ -34,16 +19,14 @@ var STEP_LIMIT      = 500;
 var SIZE_LIMIT      = 10000;
 var DEPTH_LIMIT     = 500;
 
-// ---------- State ----------
-
-var output_lines = [];    // array of {text, color}
+var output_lines = [];
 var input_buffer = '';
 var status_text  = '';
 var status_error = false;
 
-function getName() { return 'SKI'; }
+var custom_combinators = {};
 
-// ---------- Helpers ----------
+function getName() { return 'SKI'; }
 
 function is_blank(s) {
     for (var i = 0; i < s.length; i++) {
@@ -53,16 +36,29 @@ function is_blank(s) {
     return true;
 }
 
+function trim(s) {
+    var start = 0;
+    var end = s.length;
+    while (start < end) {
+        var c = s.charAt(start);
+        if (c !== ' ' && c !== '\t') break;
+        start++;
+    }
+    while (end > start) {
+        var c = s.charAt(end - 1);
+        if (c !== ' ' && c !== '\t') break;
+        end--;
+    }
+    return s.substring(start, end);
+}
+
 function add_line(text, color) {
     output_lines.push({ text: text, color: color !== undefined ? color : COLOR_OUTPUT });
     if (output_lines.length > 600) output_lines.shift();
 }
 
 function add_wrapped(text, color) {
-    if (text.length <= MAX_LINE_LEN) {
-        add_line(text, color);
-        return;
-    }
+    if (text.length <= MAX_LINE_LEN) { add_line(text, color); return; }
     add_line(text.substring(0, MAX_LINE_LEN), color);
     add_wrapped('  ' + text.substring(MAX_LINE_LEN), color);
 }
@@ -72,6 +68,12 @@ function add_wrapped(text, color) {
 function mk_comb(name) { return { k: 'c', n: name }; }
 function mk_var(name)  { return { k: 'v', n: name }; }
 function mk_app(l, r)  { return { k: 'a', l: l, r: r }; }
+
+function is_known_combinator(name) {
+    if (name === 'I' || name === 'K' || name === 'S') return true;
+    if (Object.prototype.hasOwnProperty.call(custom_combinators, name)) return true;
+    return false;
+}
 
 // ---------- Parser ----------
 
@@ -109,13 +111,9 @@ function parse(input) {
             if (c === null || c === ')') break;
             terms.push(parse_term());
         }
-        if (terms.length === 0) {
-            throw new Error('Empty or unexpected ")"');
-        }
+        if (terms.length === 0) throw new Error('Empty or unexpected ")"');
         var result = terms[0];
-        for (var i = 1; i < terms.length; i++) {
-            result = mk_app(result, terms[i]);
-        }
+        for (var i = 1; i < terms.length; i++) result = mk_app(result, terms[i]);
         return result;
     }
 
@@ -130,7 +128,19 @@ function parse(input) {
         }
         if (c === ')') throw new Error('Unexpected ")"');
         if (c >= 'A' && c <= 'Z') {
-            advance();
+            skip_ws();
+            var scan = pos;
+            var name = '';
+            while (scan < len) {
+                var sc = input.charAt(scan);
+                if (sc >= 'A' && sc <= 'Z') { name += sc; scan++; }
+                else break;
+            }
+            if (is_known_combinator(name)) {
+                pos = scan;
+                return mk_comb(name);
+            }
+            pos++;
             return mk_comb(c);
         }
         if (c >= 'a' && c <= 'z') {
@@ -141,18 +151,14 @@ function parse(input) {
     }
 
     var result = parse_expr();
-    if (peek() !== null) {
-        throw new Error("Trailing: '" + peek() + "'");
-    }
+    if (peek() !== null) throw new Error("Trailing: '" + peek() + "'");
     return result;
 }
 
-// ---------- Pretty printer (minimal parens) ----------
+// ---------- Pretty printer ----------
 
 function term_to_string(t) {
-    if (t.k === 'a') {
-        return term_to_string(t.l) + ' ' + term_arg_to_string(t.r);
-    }
+    if (t.k === 'a') return term_to_string(t.l) + ' ' + term_arg_to_string(t.r);
     return t.n;
 }
 
@@ -161,24 +167,36 @@ function term_arg_to_string(t) {
     return t.n;
 }
 
-// ---------- Reducer (normal order) ----------
+// ---------- Reducer ----------
 
 function flatten(t) {
     var head = t;
     var args = [];
-    while (head.k === 'a') {
-        args.unshift(head.r);
-        head = head.l;
-    }
+    while (head.k === 'a') { args.unshift(head.r); head = head.l; }
     return { head: head, args: args };
 }
 
 function apply_all(t, args) {
     var result = t;
-    for (var i = 0; i < args.length; i++) {
-        result = mk_app(result, args[i]);
-    }
+    for (var i = 0; i < args.length; i++) result = mk_app(result, args[i]);
     return result;
+}
+
+function substitute(term, params, values) {
+    if (term.k === 'v') {
+        for (var i = 0; i < params.length; i++) {
+            if (params[i] === term.n) return values[i];
+        }
+        return term;
+    }
+    if (term.k === 'c') return term;
+    if (term.k === 'a') {
+        return mk_app(
+            substitute(term.l, params, values),
+            substitute(term.r, params, values)
+        );
+    }
+    return term;
 }
 
 function try_head_reduce(t) {
@@ -186,6 +204,16 @@ function try_head_reduce(t) {
     var h = f.head;
     var a = f.args;
     if (h.k !== 'c') return null;
+
+    if (Object.prototype.hasOwnProperty.call(custom_combinators, h.n)) {
+        var def = custom_combinators[h.n];
+        if (a.length < def.params.length) return null;
+        var used = a.slice(0, def.params.length);
+        var rest = a.slice(def.params.length);
+        var substituted = substitute(def.body, def.params, used);
+        return apply_all(substituted, rest);
+    }
+
     if (h.n === 'I') {
         if (a.length < 1) return null;
         return apply_all(a[0], a.slice(1));
@@ -215,7 +243,6 @@ function reduce_once(t) {
     return null;
 }
 
-// Iterative safety check: bail out if term is huge or deeply nested.
 function term_is_safe(t) {
     var stack = [[t, 1]];
     var count = 0;
@@ -233,6 +260,99 @@ function term_is_safe(t) {
     return true;
 }
 
+// ---------- Definition delimiter search ----------
+
+// Returns { pos, len } or null.
+// Priority:  :  (guaranteed to pass through onInput)
+//         then  -> (arrow)
+//         then  =  (equality)
+function find_definition_delimiter(s) {
+    var depth, i, c;
+
+    // :  (colon, not at position 0 — that would be a command)
+    depth = 0;
+    for (i = 1; i < s.length; i++) {
+        c = s.charAt(i);
+        if (c === '(') { depth++; continue; }
+        if (c === ')') { depth--; continue; }
+        if (depth === 0 && c === ':') {
+            return { pos: i, len: 1 };
+        }
+    }
+
+    // ->
+    depth = 0;
+    for (i = 0; i < s.length - 1; i++) {
+        c = s.charAt(i);
+        if (c === '(') { depth++; continue; }
+        if (c === ')') { depth--; continue; }
+        if (depth !== 0) continue;
+        if (c === '-' && s.charAt(i + 1) === '>') {
+            return { pos: i, len: 2 };
+        }
+    }
+
+    // =
+    depth = 0;
+    for (i = 0; i < s.length; i++) {
+        c = s.charAt(i);
+        if (c === '(') { depth++; continue; }
+        if (c === ')') { depth--; continue; }
+        if (depth === 0 && c === '=') {
+            return { pos: i, len: 1 };
+        }
+    }
+
+    return null;
+}
+
+function try_parse_definition(line) {
+    var d = find_definition_delimiter(line);
+    if (!d) return null;
+
+    var left = trim(line.substring(0, d.pos));
+    var right = trim(line.substring(d.pos + d.len));
+
+    if (left.length === 0) return { error: 'Empty left side' };
+    if (right.length === 0) return { error: 'Empty right side' };
+
+    var i = 0;
+    var name = '';
+    while (i < left.length) {
+        var c = left.charAt(i);
+        if (c >= 'A' && c <= 'Z') { name += c; i++; }
+        else break;
+    }
+    if (name.length === 0) {
+        return { error: 'Definition must start with uppercase name' };
+    }
+
+    var params = [];
+    while (i < left.length) {
+        var c = left.charAt(i);
+        if (c >= 'a' && c <= 'z') params.push(c);
+        else if (c === ' ' || c === '\t') { /* skip */ }
+        else return { error: "Invalid char in params: '" + c + "'" };
+        i++;
+    }
+
+    if (params.length === 0) return { error: 'Need at least 1 parameter' };
+
+    for (var a = 0; a < params.length; a++) {
+        for (var b = a + 1; b < params.length; b++) {
+            if (params[a] === params[b]) {
+                return { error: "Duplicate param '" + params[a] + "'" };
+            }
+        }
+    }
+
+    var body;
+    try { body = parse(right); }
+    catch (e) { return { error: 'Body: ' + e.message }; }
+
+    return { name: name, params: params, body: body };
+}
+
 // ---------- Line submission ----------
 
 function submit_line() {
@@ -240,32 +360,56 @@ function submit_line() {
     input_buffer = '';
     if (is_blank(line)) return;
 
-    if (line === ':clear') {
-        output_lines = [];
-        status_text = 'Cleared';
-        status_error = false;
-        return;
-    }
-
-    if (line === ':help') {
-        add_line('SKI combinator calculus', COLOR_PROMPT);
-        add_line('  I x     -> x', COLOR_OUTPUT);
-        add_line('  K x y   -> x', COLOR_OUTPUT);
-        add_line('  S x y z -> x z (y z)', COLOR_OUTPUT);
-        add_line('', COLOR_OUTPUT);
-        add_line('Enter: reduce   Backspace: delete', COLOR_HINT);
-        add_line(':clear — clear output', COLOR_HINT);
-        status_text = '';
-        status_error = false;
+    if (line.charAt(0) === ':') {
+        if (line === ':clear') {
+            output_lines = [];
+            status_text = 'Cleared';
+            status_error = false;
+            return;
+        }
+        if (line === ':reset') {
+            custom_combinators = {};
+            add_line('All custom definitions cleared', COLOR_PROMPT);
+            status_text = 'Definitions cleared';
+            status_error = false;
+            return;
+        }
+        if (line === ':help') {
+            show_help();
+            status_text = '';
+            status_error = false;
+            return;
+        }
+        add_line('Unknown command: ' + line, COLOR_ERROR);
+        status_text = 'Unknown command';
+        status_error = true;
         return;
     }
 
     add_line('> ' + line, COLOR_PROMPT);
 
+    var def_try = try_parse_definition(line);
+    if (def_try !== null) {
+        if (def_try.error) {
+            add_line('Def error: ' + def_try.error, COLOR_ERROR);
+            status_text = 'Definition error';
+            status_error = true;
+            return;
+        }
+        custom_combinators[def_try.name] = {
+            params: def_try.params,
+            body: def_try.body
+        };
+        add_line('Defined: ' + def_try.name + def_try.params.join('') +
+                 ' : ' + term_to_string(def_try.body), COLOR_PROMPT);
+        status_text = 'Defined ' + def_try.name;
+        status_error = false;
+        return;
+    }
+
     var term;
-    try {
-        term = parse(line);
-    } catch (e) {
+    try { term = parse(line); }
+    catch (e) {
         add_line('Error: ' + e.message, COLOR_ERROR);
         status_text = 'Parse error';
         status_error = true;
@@ -284,7 +428,6 @@ function submit_line() {
             add_line('  ' + ts, COLOR_OUTPUT);
             status_text = 'Term too large';
             status_error = true;
-            add_line('', COLOR_OUTPUT);
             return;
         }
         var next = reduce_once(current);
@@ -307,6 +450,23 @@ function submit_line() {
     add_line('', COLOR_OUTPUT);
 }
 
+function show_help() {
+    add_line('SKI + custom combinators', COLOR_PROMPT);
+    add_line('  I x     -> x', COLOR_OUTPUT);
+    add_line('  K x y   -> x', COLOR_OUTPUT);
+    add_line('  S x y z -> x z (y z)', COLOR_OUTPUT);
+    add_line('', COLOR_OUTPUT);
+    add_line('Define:  Name params : body', COLOR_PROMPT);
+    add_line('  Bfgx:f(gx)', COLOR_OUTPUT);
+    add_line('  alt: Bfgx->f(gx)', COLOR_OUTPUT);
+    add_line('  alt: Bfgx=f(gx)', COLOR_OUTPUT);
+    add_line('', COLOR_OUTPUT);
+    add_line('Name: uppercase  Params: lowercase', COLOR_OUTPUT);
+    add_line('', COLOR_OUTPUT);
+    add_line(':clear - clear output', COLOR_HINT);
+    add_line(':reset - clear definitions', COLOR_HINT);
+}
+
 // ---------- LCB lifecycle ----------
 
 function onConnect() {
@@ -314,25 +474,24 @@ function onConnect() {
     input_buffer = '';
     status_text = '';
     status_error = false;
+    custom_combinators = {};
 
     add_line('SKI combinator calculus', COLOR_PROMPT);
     add_line('', COLOR_OUTPUT);
-    add_line('Reduction rules:', COLOR_OUTPUT);
-    add_line('  I x     -> x', COLOR_OUTPUT);
-    add_line('  K x y   -> x', COLOR_OUTPUT);
-    add_line('  S x y z -> x z (y z)', COLOR_OUTPUT);
+    add_line('Rules: I x -> x', COLOR_OUTPUT);
+    add_line('       K x y -> x', COLOR_OUTPUT);
+    add_line('       S x y z -> x z (y z)', COLOR_OUTPUT);
     add_line('', COLOR_OUTPUT);
-    add_line('Uppercase: combinators', COLOR_OUTPUT);
-    add_line('Lowercase: variables', COLOR_OUTPUT);
+    add_line('Define: Name args : body', COLOR_OUTPUT);
+    add_line('  e.g. Bfgx:f(gx)', COLOR_OUTPUT);
     add_line('', COLOR_OUTPUT);
-    add_line('Enter: reduce   Backspace: delete', COLOR_HINT);
-    add_line(':help   :clear', COLOR_HINT);
+    add_line('Enter: reduce  Bksp: delete', COLOR_HINT);
+    add_line(':help  :reset  :clear', COLOR_HINT);
 }
 
 function onUpdate() {
     clearScreen();
 
-    // Last OUTPUT_LINES lines of history
     var total = output_lines.length;
     var start = total > OUTPUT_LINES ? total - OUTPUT_LINES : 0;
     for (var i = 0; i < OUTPUT_LINES; i++) {
@@ -342,24 +501,20 @@ function onUpdate() {
         }
     }
 
-    // Separator
     var sep = '';
     for (var j = 0; j < SCREEN_WIDTH; j++) sep += '-';
     drawText(sep, COLOR_SEPARATOR, 0, SEPARATOR_ROW);
 
-    // Input line with cursor
     drawText('> ' + input_buffer + '_', COLOR_INPUT, 0, INPUT_ROW);
 
-    // Hint / status
     if (status_text !== '') {
         drawText(status_text, status_error ? COLOR_ERROR : COLOR_HINT, 0, HINT_ROW);
     } else {
-        drawText('Enter=reduce  Bksp=del  :help  :clear', COLOR_HINT, 0, HINT_ROW);
+        drawText('Enter=go  Bksp=del  :help  :reset  :clear', COLOR_HINT, 0, HINT_ROW);
     }
 }
 
 function onInput(key) {
-    // Backspace
     if (key === 8) {
         if (input_buffer.length > 0) {
             input_buffer = input_buffer.substring(0, input_buffer.length - 1);
@@ -368,14 +523,10 @@ function onInput(key) {
         status_error = false;
         return;
     }
-
-    // Enter (LF or CR)
     if (key === 10 || key === 13) {
         submit_line();
         return;
     }
-
-    // Printable ASCII (space through ~)
     if (key >= 32 && key <= 126) {
         if (input_buffer.length < MAX_INPUT_LEN) {
             input_buffer += String.fromCharCode(key);
@@ -384,6 +535,4 @@ function onInput(key) {
         }
         return;
     }
-
-    // Arrows (17-20) and other keys: ignored
 }
