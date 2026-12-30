@@ -16,10 +16,10 @@ var PENGUIN_COLOR = 10;
 var FLOE_CHAR     = '*';
 var FLOE_COLOR    = 11;
 
-var VY            = 0.06;
-var MAX_VX        = 0.12;
-var ROW_SPACING   = 4;
-var JUMP_MAX      = 3;
+var VY            = 0.02;   // было 0.06 Ч медленнее вертикальный дрейф
+var MAX_VX        = 0.04;   // было 0.12 Ч медленнее горизонтальный дрейф
+var ROW_SPACING   = 9;      // было 4 Ч под размер льдин 5Ц9
+var JUMP_MAX      = 5;      // было 3 Ч чтобы перепрыгивать увеличенные промежутки
 var SLOTS_PER_ROW = 4;
 var FLOE_COUNT    = 20;
 
@@ -69,9 +69,12 @@ function generate_poly_verts() {
     var base_angle = Math.random() * 6.28;
     for (var i = 0; i < sides; i++) {
         var angle = base_angle + (2 * Math.PI * i) / sides + (Math.random() - 0.5) * 0.35;
-        var r = 2.3 + Math.random() * 1.2;
-        // Flattened: aspect 0.35 keeps poly_h in 2-3
-        pts.push([4 + r * Math.cos(angle), 1.5 + r * Math.sin(angle) * 0.35]);
+        var rx = 2.3 + Math.random() * 1.2;   // горизонтальный радиус (ширина ~5Ц8)
+        var ry = 2.8 + Math.random() * 1.9;   // вертикальный радиус (высота ~5Ц9)
+        pts.push([
+            4 + rx * Math.cos(angle),
+            4.5 + ry * Math.sin(angle)
+        ]);
     }
     return convex_hull(pts);
 }
@@ -150,7 +153,7 @@ function make_floe_at_exact_x(y, x_target) {
         var poly_w = Math.ceil(maxx - minx);
         var poly_h = Math.ceil(maxy - miny);
         if (poly_w < 5 || poly_w > 8) continue;
-        if (poly_h < 2 || poly_h > 3) continue;
+        if (poly_h < 5 || poly_h > 9) continue; // было 2..3
 
         var shifted = [];
         for (var i = 0; i < verts.length; i++) {
@@ -190,7 +193,8 @@ function spawn_next_row() {
 function init_floes() {
     floes = [];
     next_row_parity = 0;
-    var rows = [16, 12, 8, 4, 0];
+    // Ўаг 9 под высоту льдин 5Ц9; нижний р€д полностью влезает в сетку.
+    var rows = [11, 2, -7, -16, -25];
     for (var r = 0; r < rows.length; r++) {
         var slots = (next_row_parity == 0) ? EVEN_SLOTS : ODD_SLOTS;
         next_row_parity = 1 - next_row_parity;
@@ -214,10 +218,10 @@ function remove_old_floes() {
 function init_penguin() {
     var best = null;
     var best_y = -Infinity;
-    // Prefer row 12 (second from bottom) Ч has 3-4 cells buffer from bottom
+    // Prefer row near bottom (fully visible)
     for (var i = 0; i < floes.length; i++) {
         var fb = floe_bbox(floes[i]);
-        if (fb.y >= 12 && fb.y <= 14 && fb.y > best_y) {
+        if (fb.y >= 9 && fb.y <= 13 && fb.y > best_y) {
             best = floes[i]; best_y = fb.y;
         }
     }

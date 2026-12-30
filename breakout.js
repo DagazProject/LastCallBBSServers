@@ -1,7 +1,7 @@
 "use strict";
 /**
  * @file BREAKOUT (for Last Call BBS)
- * @version 0.23
+ * @version 1.02
  *
  * Changes:
  *
@@ -30,6 +30,20 @@
  *
  * v1.00 (2026-12-28)
  * - Responsiveness has been improved through the use of Deepseek.
+ *
+ * v1.01 (2026-12-30)
+ * - Added powerups dropped from fully destroyed blocks:
+ *   L - enlarge paddle
+ *   S - shrink paddle
+ *   T - sticky ball
+ *   C - double cannon
+ *   M - triple balls
+ *   F - piercing ball
+ *   X - reset all effects
+ *
+ * v1.02 (2026-12-30)
+ * - Initial lives increased to 5.
+ * - Powerup L now adds one extra life (no longer enlarges paddle).
  */
 
 const KEY_LEFT  = 19;
@@ -37,31 +51,36 @@ const KEY_RIGHT = 20;
 const KEY_SPACE = 32;
 const KEY_ENTER = 10;
 
-const max_lives      = 2;
-const paddle_width   = 8;
-const paddle_height  = 2;
-const block_width    = 6;
-const block_height   = 2;
-const window_width   = 54;
-const window_bottom  = 20;
-const puck_leak      = 30;
-const board_width    = 5;
-const board_height   = 3;
-const xoff           = 12;
-const yoff           = 0;
-const block_life     = 2;
+const max_lives         = 5;
+let paddle_width        = 8;
+const base_paddle_width = 8;
+const min_paddle_width  = 4;
+const max_paddle_width  = 14;
+const paddle_height     = 2;
+const block_width       = 6;
+const block_height      = 2;
+const window_width      = 54;
+const window_bottom     = 20;
+const puck_leak         = 30;
+const board_width       = 5;
+const board_height      = 3;
+const xoff              = 12;
+const yoff              = 0;
+const block_life        = 2;
 
 // How many frames the paddle keeps gliding after a key event.
 // This decouples motion from OS key-repeat rate.
 const PADDLE_GLIDE_FRAMES = 4;
 
+// Powerup settings
+const POWERUP_DURATION = 300;
+const POWERUP_SPEED    = 0.25;
+const MAX_BALLS        = 12;
+
 let puck_speed       = 0.6;
 let paddle_speed     = 0.8;
 let running          = 1;
 let buffer           = '';
-let puck_bounced     = 0;
-let puck_bounce_leak = puck_leak;
-let puck_char        = '☻';
 let lives            = max_lives;
 let score            = 0;
 let highscores       = [];
@@ -69,14 +88,18 @@ let status           = '';
 let paddle_x         = 0;
 let paddle_glide     = 0;
 let paddle_glide_dir = 0;
-let puck_released    = 0;
-let puck_x           = window_width / 2;
-let puck_y           = window_bottom - paddle_height;
-let puck_direction_x = -1;
-let puck_direction_y = -1;
 let last_move_x_dir  = 1;
 let enter_score      = 0;
 let blocks           = [];
+
+// Multiple balls
+let balls = [];
+
+// Falling powerups: { x, y, type }
+let powerups = [];
+
+// Timed effects: S, T, C, F
+let active_effects = { L: 0, S: 0, T: 0, C: 0, F: 0 };
 
 function getName() { return 'Breakout'; }
 
@@ -95,6 +118,8 @@ function onConnect()
     running = 1;
     load_savedata();
     create_blocks();
+    reset_effects();
+    reset_puck();
 }
 
 function save_data()
@@ -160,10 +185,332 @@ function set_hs()
 
 function reset_puck()
 {
-    puck_released = 0;
-    puck_x = window_width / 2;
-    puck_y = window_bottom - paddle_height;
-    puck_direction_y = -1;
+    balls = [];
+    balls.push({
+        x: window_width / 2 + paddle_x + last_move_x_dir,
+        y: window_bottom - paddle_height,
+        dx: last_move_x_dir,
+        dy: -1,
+        attached: true,
+        sticky: false,
+        offset: last_move_x_dir
+    });
+    powerups = [];
+}
+
+function reset_effects()
+{
+    active_effects = { L: 0, S: 0, T: 0, C: 0, F: 0 };
+    paddle_width = base_paddle_width;
+}
+
+function launch_ball(ball)
+{
+    if (!ball.attached) return;
+
+    ball.attached = false;
+    ball.sticky = false;
+    ball.y -= 1;
+    ball.dy = -1;
+
+    if (active_effects.C > 0)
+    {
+        ball.dx = -1;
+
+        if (balls.length < MAX_BALLS)
+        {
+            let bx = ball.x + 1;
+            if (bx > 41) bx = 41;
+
+            balls.push({
+                x: bx,
+                y: ball.y,
+                dx: 1,
+                dy: -1,
+                attached: false,
+                sticky: false,
+                offset: 0
+            });
+        }
+    }
+    else
+    {
+        ball.dx = last_move_x_dir;
+    }
+}
+
+function launch_attached_balls()
+{
+    let snapshot = balls.slice();
+
+    for (let i = 0; i < snapshot.length; i++)
+    {
+        if (snapshot[i].attached)
+        {
+            launch_ball(snapshot[i]);
+        }
+    }
+}
+
+function release_sticky_balls()
+{
+    let snapshot = balls.slice();
+
+    for (let i = 0; i < snapshot.length; i++)
+    {
+        let ball = snapshot[i];
+
+        if (ball.attached && ball.sticky)
+        {
+            launch_ball(ball);
+        }
+    }
+}
+
+function triple_balls()
+{
+    let snapshot = balls.slice();
+
+    for (let i = 0; i < snapshot.length; i++)
+    {
+        if (balls.length >= MAX_BALLS) break;
+
+        let b = snapshot[i];
+
+        let c1 = {
+            x: b.x - 1,
+            y: b.y,
+            dx: b.dx === 0 ? 1 : -b.dx,
+            dy: b.dy,
+            attached: b.attached,
+            sticky: b.sticky,
+            offset: b.attached ? b.offset - 2 : 0
+        };
+
+        let c2 = {
+            x: b.x + 1,
+            y: b.y,
+            dx: b.dx === 0 ? 1 : b.dx,
+            dy: b.dy === 0 ? -1 : -b.dy,
+            attached: b.attached,
+            sticky: b.sticky,
+            offset: b.attached ? b.offset + 2 : 0
+        };
+
+        if (c1.attached)
+        {
+            c1.y = b.y;
+            c1.dy = b.dy;
+        }
+
+        if (c2.attached)
+        {
+            c2.y = b.y;
+            c2.dy = b.dy;
+        }
+
+        balls.push(c1);
+
+        if (balls.length < MAX_BALLS)
+        {
+            balls.push(c2);
+        }
+    }
+}
+
+function apply_powerup(type)
+{
+    if (type === 'L')
+    {
+        lives++;
+    }
+    else if (type === 'S')
+    {
+        paddle_width = Math.max(min_paddle_width, paddle_width - 2);
+        active_effects.S = POWERUP_DURATION;
+    }
+    else if (type === 'T')
+    {
+        active_effects.T = POWERUP_DURATION;
+    }
+    else if (type === 'C')
+    {
+        active_effects.C = POWERUP_DURATION;
+    }
+    else if (type === 'F')
+    {
+        active_effects.F = POWERUP_DURATION;
+    }
+    else if (type === 'M')
+    {
+        triple_balls();
+    }
+    else if (type === 'X')
+    {
+        reset_effects();
+        release_sticky_balls();
+    }
+}
+
+function update_effects()
+{
+    for (let key in active_effects)
+    {
+        if (active_effects[key] > 0)
+        {
+            active_effects[key]--;
+
+            if (active_effects[key] === 0)
+            {
+                if (key === 'S')
+                {
+                    paddle_width = base_paddle_width;
+                }
+                else if (key === 'T')
+                {
+                    release_sticky_balls();
+                }
+            }
+        }
+    }
+}
+
+function spawn_powerup(x, y)
+{
+    let types = ['L', 'S', 'T', 'C', 'M', 'F', 'X'];
+    let type = types[getRandomInt(types.length)];
+    powerups.push({ x: x, y: y, type: type });
+}
+
+function update_powerups()
+{
+    let paddle_left = window_width / 2 - paddle_width / 2 + paddle_x;
+    let paddle_y = window_bottom - paddle_height;
+
+    for (let i = powerups.length - 1; i >= 0; i--)
+    {
+        let p = powerups[i];
+        p.y += POWERUP_SPEED;
+
+        if (p.y >= window_bottom)
+        {
+            powerups.splice(i, 1);
+            continue;
+        }
+
+        if (intersects(p.x, p.y, 1, 1, paddle_left, paddle_y, paddle_width, paddle_height))
+        {
+            apply_powerup(p.type);
+            powerups.splice(i, 1);
+        }
+    }
+}
+
+function draw_powerups()
+{
+    for (let i = 0; i < powerups.length; i++)
+    {
+        drawText(powerups[i].type, 14, powerups[i].x, powerups[i].y);
+    }
+}
+
+function update_balls()
+{
+    for (let i = balls.length - 1; i >= 0; i--)
+    {
+        let ball = balls[i];
+
+        if (ball.attached)
+        {
+            ball.x = window_width / 2 + paddle_x + ball.offset;
+            ball.y = window_bottom - paddle_height;
+            continue;
+        }
+
+        // Block collisions
+        if (active_effects.F > 0)
+        {
+            // Piercing ball destroys blocks without bouncing
+            is_block_collision(ball, true);
+        }
+        else
+        {
+            if (is_block_collision(ball, false))
+            {
+                ball.dy = -ball.dy;
+                ball.y += ball.dy;
+                ball.x += ball.dx;
+                continue;
+            }
+        }
+
+        // Paddle collision
+        if (is_paddle_collision(ball))
+        {
+            if (active_effects.T > 0)
+            {
+                ball.attached = true;
+                ball.sticky = true;
+                ball.offset = ball.x - (window_width / 2 + paddle_x);
+                ball.y = window_bottom - paddle_height;
+                ball.dy = -1;
+                ball.dx = last_move_x_dir;
+                continue;
+            }
+            else
+            {
+                ball.y--;
+                ball.dy = -1;
+                ball.dx = last_move_x_dir;
+                continue;
+            }
+        }
+
+        ball.x += puck_speed * ball.dx;
+        ball.y += puck_speed * ball.dy;
+
+        if (ball.y <= 0)
+        {
+            ball.y = 0;
+            ball.dy = 1;
+        }
+
+        if (ball.x <= 12)
+        {
+            ball.x = 12;
+            ball.dx = 1;
+        }
+
+        if (ball.x >= 41)
+        {
+            ball.x = 41;
+            ball.dx = -1;
+        }
+
+        if (ball.y >= window_bottom)
+        {
+            balls.splice(i, 1);
+            continue;
+        }
+
+        if (ball.x >= window_width)
+        {
+            ball.x = window_width;
+        }
+    }
+
+    if (balls.length === 0 && running)
+    {
+        lost();
+    }
+}
+
+function draw_balls()
+{
+    for (let i = 0; i < balls.length; i++)
+    {
+        drawText('☻', 16, balls[i].x, balls[i].y);
+    }
 }
 
 function onUpdate()
@@ -175,6 +522,13 @@ function onUpdate()
         if (paddle_x < -11) paddle_x = -11;
         if (paddle_x >  11) paddle_x =  11;
         paddle_glide--;
+    }
+
+    if (running)
+    {
+        update_effects();
+        update_powerups();
+        update_balls();
     }
 
     clearScreen();
@@ -210,7 +564,8 @@ function onUpdate()
 
     if (running)
     {
-        draw_puck();
+        draw_powerups();
+        draw_balls();
     }
     else
     {
@@ -241,82 +596,16 @@ function onUpdate()
     drawText('  Score: ' + score, 14, 43, 8);
 }
 
-function draw_puck()
-{
-    if (puck_bounced) { puck_char = '☻'; puck_bounced = 0; puck_bounce_leak = puck_leak; }
-    if (puck_bounce_leak > 0) { puck_bounce_leak--; }
-    if (puck_char == '☻' && puck_bounce_leak == 0) { puck_char = '☻'; }
-
-    drawText(puck_char, 16, puck_x, puck_y);
-
-    if (puck_released)
-    {
-        if (is_block_collision())
-        {
-            puck_bounced = 1;
-            puck_direction_y = 1;
-            // puck_direction_x unchanged
-
-            puck_y++;
-            puck_x += puck_direction_x;
-            return;
-        }
-
-        if (is_paddle_collision())
-        {
-            puck_bounced = 1;
-            puck_y--;
-            puck_direction_y = -1;
-            puck_direction_x = last_move_x_dir;
-            return;
-        }
-
-        puck_x += puck_speed * puck_direction_x;
-        puck_y += puck_speed * puck_direction_y;
-
-        if (puck_y <= 0)
-        {
-            puck_bounced = 1;
-            puck_direction_y = 1;
-        }
-
-        if (puck_x <= 12)
-        {
-            puck_bounced = 1;
-            puck_direction_x = 1;
-        }
-
-        if (puck_x >= 41)
-        {
-            puck_bounced = 1;
-            puck_direction_x = -1;
-        }
-
-        if (puck_y >= window_bottom)
-        {
-            lost();
-        }
-
-        if (puck_x >= window_width)
-        {
-            puck_x = window_width;
-        }
-    }
-    else
-    {
-        // Puck rides the paddle � no parseInt, so it tracks the paddle exactly.
-        puck_x = window_width / 2 + paddle_x + last_move_x_dir;
-    }
-}
-
 function intersects(ax, ay, awidth, aheight, bx, by, bwidth, bheight)
 {
     return (Math.abs((ax + awidth / 2) - (bx + bwidth / 2)) * 2 < (awidth + bwidth)) &&
            (Math.abs((ay + aheight / 2) - (by + bheight / 2)) * 2 < (aheight + bheight));
 }
 
-function is_block_collision()
+function is_block_collision(ball, piercing)
 {
+    let hit = false;
+
     for (let y = 0; y < board_height; y++)
     {
         for (let x = 0; x < board_width; x++)
@@ -329,27 +618,45 @@ function is_block_collision()
                 let block_x = xoff + x * block_width;
                 let block_y = yoff + y * block_height;
 
-                if (intersects(puck_x, puck_y, 2, 2, block_x, block_y, block_width, block_height))
+                if (intersects(ball.x, ball.y, 2, 2, block_x, block_y, block_width, block_height))
                 {
-                    blocks[index] = block - 1;
-                    if (blocks[index] == 0) { score++; }
-                    return 1;
+                    if (piercing)
+                    {
+                        blocks[index] = 0;
+                        score++;
+                        spawn_powerup(block_x + block_width / 2, block_y + block_height / 2);
+                        hit = true;
+                    }
+                    else
+                    {
+                        blocks[index] = block - 1;
+
+                        if (blocks[index] === 0)
+                        {
+                            score++;
+                            spawn_powerup(block_x + block_width / 2, block_y + block_height / 2);
+                        }
+
+                        return 1;
+                    }
                 }
             }
         }
     }
-    return 0;
+
+    return hit ? 1 : 0;
 }
 
-function is_paddle_collision()
+function is_paddle_collision(ball)
 {
-    // Use float positions everywhere so visuals and collision match.
     let pady = window_bottom - paddle_height;
     let px   = window_width / 2 - paddle_width / 2 + paddle_x;
-    if (puck_y >= pady + 0.1 && (puck_x >= px && puck_x <= px + paddle_width))
+
+    if (ball.y >= pady + 0.1 && (ball.x >= px && ball.x <= px + paddle_width))
     {
         return 1;
     }
+
     return 0;
 }
 
@@ -379,11 +686,9 @@ function onInput(key)
     }
     else if (key == KEY_SPACE)
     {
-        if (!puck_released)
+        if (running)
         {
-            puck_direction_x = last_move_x_dir;
-            puck_direction_y = -1;
-            puck_released = 1;
+            launch_attached_balls();
         }
     }
     else if (key == KEY_ENTER)
@@ -400,8 +705,9 @@ function onInput(key)
             create_blocks();
             running = 1;
             lives = max_lives;
-            puck_released = 0;
+            reset_effects();
             reset_puck();
+            powerups = [];
         }
     }
     else
