@@ -1,5 +1,9 @@
 "use strict";
 
+// =====================================================================
+// PART 1: Our chess game (input, board, rules, rendering)
+// =====================================================================
+
 var K_UP = 17, K_DOWN = 18, K_LEFT = 19, K_RIGHT = 20;
 var K_ENTER = 10, K_BKSP = 8;
 
@@ -15,9 +19,13 @@ var message;
 var game_over;
 var coord_buf;
 
-function getName() { return 'Chess'; }
+// AI state
+var ai_state = null;
+var AI_MAX_DEPTH = 5;
+var AI_TIME_LIMIT = 2000;
+var AI_FRAME_CAP = 200;
 
-// ==================== Helpers ====================
+function getName() { return 'Chess AI'; }
 
 function in_bounds(r, c) { return r >= 0 && r < 8 && c >= 0 && c < 8; }
 function piece_color(p) { if (!p) return ''; return p === p.toUpperCase() ? 'w' : 'b'; }
@@ -88,8 +96,6 @@ function is_square_attacked(b, r, c, by_side) {
     return false;
 }
 
-// ==================== Rules ====================
-
 function pseudo_legal(b, fr, fc, tr, tc, side, ep, cast) {
     if (!in_bounds(fr, fc) || !in_bounds(tr, tc)) return false;
     if (fr === tr && fc === tc) return false;
@@ -111,9 +117,7 @@ function pseudo_legal(b, fr, fc, tr, tc, side, ep, cast) {
         if (adc === 1 && dr === dir && !t && ep && ep.r === tr && ep.c === tc) return true;
         return false;
     }
-    if (type === 'N') {
-        return (adr === 2 && adc === 1) || (adr === 1 && adc === 2);
-    }
+    if (type === 'N') return (adr === 2 && adc === 1) || (adr === 1 && adc === 2);
     if (type === 'B') {
         if (adr !== adc || adr === 0) return false;
         return path_clear(b, fr, fc, tr, tc);
@@ -216,13 +220,10 @@ function is_in_check(b, side) {
     return is_square_attacked(b, king.r, king.c, enemy);
 }
 
-// ==================== Move execution ====================
-
 function execute_move(fr, fc, tr, tc) {
     var p = board[fr][fc];
     if (!p) { message = 'Empty square'; return false; }
     if (piece_color(p) !== turn) { message = 'Not your piece'; return false; }
-
     if (!is_legal(board, fr, fc, tr, tc, turn, ep_target, castling)) {
         message = 'Illegal move';
         return false;
@@ -264,7 +265,6 @@ function execute_move(fr, fc, tr, tc) {
     apply_move_to_board(board, fr, fc, tr, tc, ep_target);
     ep_target = new_ep;
     last_move = { fr: fr, fc: fc, tr: tr, tc: tc };
-
     turn = turn === 'w' ? 'b' : 'w';
     selected = null;
     legal_moves = [];
@@ -280,8 +280,6 @@ function execute_move(fr, fc, tr, tc) {
     }
     return true;
 }
-
-// ==================== Notation ====================
 
 function parse_coord(s) {
     s = s.toLowerCase().replace(/[-x]/g, '');
@@ -300,8 +298,6 @@ function try_coord_move(s) {
     if (!m) { message = 'Use e2e4 format'; return; }
     execute_move(m.fr, m.fc, m.tr, m.tc);
 }
-
-// ==================== Selection ====================
 
 function update_legal_moves() {
     legal_moves = [];
@@ -344,8 +340,6 @@ function cursor_action() {
     }
 }
 
-// ==================== Lifecycle ====================
-
 function reset_game() {
     init_board();
     turn = 'w';
@@ -358,18 +352,1674 @@ function reset_game() {
     message = '';
     game_over = false;
     coord_buf = '';
+    ai_state = null;
 }
 
-function onConnect() { reset_game(); }
+function onConnect() {
+    ResetGame();
+    reset_game();
+}
+
+// =====================================================================
+// PART 2: Garbochess engine (ES5 compatible, minimal changes)
+// =====================================================================
+
+var g_debug = false;
+
+var colorBlack = 0x10;
+var colorWhite = 0x08;
+var pieceEmpty = 0x00;
+var piecePawn = 0x01;
+var pieceKnight = 0x02;
+var pieceBishop = 0x03;
+var pieceRook = 0x04;
+var pieceQueen = 0x05;
+var pieceKing = 0x06;
+
+var moveflagEPC = 0x2 << 16;
+var moveflagCastleKing = 0x4 << 16;
+var moveflagCastleQueen = 0x8 << 16;
+var moveflagPromotion = 0x10 << 16;
+var moveflagPromoteKnight = 0x20 << 16;
+var moveflagPromoteQueen = 0x40 << 16;
+var moveflagPromoteBishop = 0x80 << 16;
+var moveflagPromoteRook = 0; // <--- FIXED: rook promotion = promotion without other flags
+
+var g_vectorDelta = new Array(256);
+var g_bishopDeltas = [-15, -17, 15, 17];
+var g_knightDeltas = [31, 33, 14, -14, -31, -33, 18, -18];
+var g_rookDeltas = [-1, +1, -16, +16];
+var g_queenDeltas = [-1, +1, -15, +15, -17, +17, -16, +16];
+
+var g_castleRightsMask = [
+0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+0, 0, 0, 0, 7,15,15,15, 3,15,15,11, 0, 0, 0, 0,
+0, 0, 0, 0,15,15,15,15,15,15,15,15, 0, 0, 0, 0,
+0, 0, 0, 0,15,15,15,15,15,15,15,15, 0, 0, 0, 0,
+0, 0, 0, 0,15,15,15,15,15,15,15,15, 0, 0, 0, 0,
+0, 0, 0, 0,15,15,15,15,15,15,15,15, 0, 0, 0, 0,
+0, 0, 0, 0,15,15,15,15,15,15,15,15, 0, 0, 0, 0,
+0, 0, 0, 0,15,15,15,15,15,15,15,15, 0, 0, 0, 0,
+0, 0, 0, 0,13,15,15,15,12,15,15,14, 0, 0, 0, 0,
+0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+var g_board = new Array(256);
+var g_toMove;
+var g_castleRights;
+var g_enPassentSquare;
+var g_baseEval;
+var g_hashKeyLow, g_hashKeyHigh;
+var g_inCheck;
+
+var g_moveCount = 0;
+var g_moveUndoStack = new Array();
+
+var g_move50 = 0;
+var g_repMoveStack = new Array();
+
+var g_hashSize = 1 << 16;
+var g_hashMask = g_hashSize - 1;
+var g_hashTable;
+
+var g_killers;
+var historyTable = new Array(32);
+
+var g_zobristLow;
+var g_zobristHigh;
+var g_zobristBlackLow;
+var g_zobristBlackHigh;
+
+var g_mobUnit;
+
+var hashflagAlpha = 1;
+var hashflagBeta = 2;
+var hashflagExact = 3;
+
+var g_globalPly = 0;
+
+var minEval = -2000000;
+var maxEval = +2000000;
+var minMateBuffer = minEval + 2000;
+var maxMateBuffer = maxEval - 2000;
+
+var g_startTime;
+var g_nodeCount;
+var g_qNodeCount;
+var g_searchValid;
+var g_timeout = 40;
+
+var materialTable = [0, 800, 3350, 3450, 5000, 9750, 600000];
+
+var pawnAdj = [
+  0, 0, 0, 0, 0, 0, 0, 0,
+  -25, 105, 135, 270, 270, 135, 105, -25,
+  -80, 0, 30, 176, 176, 30, 0, -80,
+  -85, -5, 25, 175, 175, 25, -5, -85,
+  -90, -10, 20, 125, 125, 20, -10, -90,
+  -95, -15, 15, 75, 75, 15, -15, -95,
+  -100, -20, 10, 70, 70, 10, -20, -100,
+  0, 0, 0, 0, 0, 0, 0, 0];
+
+var knightAdj = [
+  -200, -100, -50, -50, -50, -50, -100, -200,
+  -100, 0, 0, 0, 0, 0, 0, -100,
+  -50, 0, 60, 60, 60, 60, 0, -50,
+  -50, 0, 30, 60, 60, 30, 0, -50,
+  -50, 0, 30, 60, 60, 30, 0, -50,
+  -50, 0, 30, 30, 30, 30, 0, -50,
+  -100, 0, 0, 0, 0, 0, 0, -100,
+  -200, -50, -25, -25, -25, -25, -50, -200];
+
+var bishopAdj = [
+  -50,-50,-25,-10,-10,-25,-50,-50,
+  -50,-25,-10,  0,  0,-10,-25,-50,
+  -25,-10,  0, 25, 25,  0,-10,-25,
+  -10,  0, 25, 40, 40, 25,  0,-10,
+  -10,  0, 25, 40, 40, 25,  0,-10,
+  -25,-10,  0, 25, 25,  0,-10,-25,
+  -50,-25,-10,  0,  0,-10,-25,-50,
+  -50,-50,-25,-10,-10,-25,-50,-50];
+
+var rookAdj = [
+  -60, -30, -10, 20, 20, -10, -30, -60,
+   40,  70,  90,120,120,  90,  70,  40,
+  -60, -30, -10, 20, 20, -10, -30, -60,
+  -60, -30, -10, 20, 20, -10, -30, -60,
+  -60, -30, -10, 20, 20, -10, -30, -60,
+  -60, -30, -10, 20, 20, -10, -30, -60,
+  -60, -30, -10, 20, 20, -10, -30, -60,
+  -60, -30, -10, 20, 20, -10, -30, -60];
+
+var kingAdj = [
+   50, 150, -25, -125, -125, -25, 150, 50,
+   50, 150, -25, -125, -125, -25, 150, 50,
+   50, 150, -25, -125, -125, -25, 150, 50,
+   50, 150, -25, -125, -125, -25, 150, 50,
+   50, 150, -25, -125, -125, -25, 150, 50,
+   50, 150, -25, -125, -125, -25, 150, 50,
+   50, 150, -25, -125, -125, -25, 150, 50,
+  150, 250, 75, -25, -25, 75, 250, 150];
+
+var emptyAdj = [
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0];
+
+var pieceSquareAdj = new Array(8);
+var flipTable = new Array(256);
+
+var g_pieceIndex = new Array(256);
+var g_pieceList = new Array(2 * 8 * 16);
+var g_pieceCount = new Array(2 * 8);
+
+function MT() {
+    var N = 624, M = 397;
+    var MAG01 = [0x0, 0x9908b0df];
+    this.mt = new Array(N);
+    this.mti = N + 1;
+    this.setSeed = function () {
+        var a = arguments;
+        if (a.length === 1 && a[0].constructor === Number) {
+            this.mt[0] = a[0];
+            for (var i = 1; i < N; ++i) {
+                var s = this.mt[i - 1] ^ (this.mt[i - 1] >>> 30);
+                this.mt[i] = ((1812433253 * ((s & 0xffff0000) >>> 16)) << 16)
+                    + 1812433253 * (s & 0x0000ffff) + i;
+            }
+            this.mti = N;
+            return;
+        }
+    };
+    this.setSeed(0x1BADF00D);
+    this.next = function (bits) {
+        if (this.mti >= N) {
+            var x = 0, k;
+            for (k = 0; k < N - M; ++k) {
+                x = (this.mt[k] & 0x80000000) | (this.mt[k + 1] & 0x7fffffff);
+                this.mt[k] = this.mt[k + M] ^ (x >>> 1) ^ MAG01[x & 0x1];
+            }
+            for (k = N - M; k < N - 1; ++k) {
+                x = (this.mt[k] & 0x80000000) | (this.mt[k + 1] & 0x7fffffff);
+                this.mt[k] = this.mt[k + (M - N)] ^ (x >>> 1) ^ MAG01[x & 0x1];
+            }
+            x = (this.mt[N - 1] & 0x80000000) | (this.mt[0] & 0x7fffffff);
+            this.mt[N - 1] = this.mt[M - 1] ^ (x >>> 1) ^ MAG01[x & 0x1];
+            this.mti = 0;
+        }
+        var y = this.mt[this.mti++];
+        y ^= y >>> 11;
+        y ^= (y << 7) & 0x9d2c5680;
+        y ^= (y << 15) & 0xefc60000;
+        y ^= y >>> 18;
+        return (y >>> (32 - bits)) & 0xFFFFFFFF;
+    };
+}
+
+function HashEntry(lock, value, flags, hashDepth, bestMove) {
+    this.lock = lock;
+    this.value = value;
+    this.flags = flags;
+    this.hashDepth = hashDepth;
+    this.bestMove = bestMove;
+}
+
+function MakeSquare(row, column) {
+    return ((row + 2) << 4) | (column + 4);
+}
+
+function MakeTable(table) {
+    var result = new Array(256);
+    for (var i = 0; i < 256; i++) result[i] = 0;
+    for (var row = 0; row < 8; row++) {
+        for (var col = 0; col < 8; col++) {
+            result[MakeSquare(row, col)] = table[row * 8 + col];
+        }
+    }
+    return result;
+}
+
+function ResetGame() {
+    g_killers = new Array(128);
+    for (var i = 0; i < 128; i++) g_killers[i] = [0, 0];
+
+    g_hashTable = new Array(g_hashSize);
+
+    for (var i = 0; i < 32; i++) {
+        historyTable[i] = new Array(256);
+        for (var j = 0; j < 256; j++) historyTable[i][j] = 0;
+    }
+
+    var mt = new MT();
+    mt.setSeed(0x1badf00d);
+
+    g_zobristLow = new Array(256);
+    g_zobristHigh = new Array(256);
+    for (var i = 0; i < 256; i++) {
+        g_zobristLow[i] = new Array(16);
+        g_zobristHigh[i] = new Array(16);
+        for (var j = 0; j < 16; j++) {
+            g_zobristLow[i][j] = mt.next(32);
+            g_zobristHigh[i][j] = mt.next(32);
+        }
+    }
+    g_zobristBlackLow = mt.next(32);
+    g_zobristBlackHigh = mt.next(32);
+
+    for (var row = 0; row < 8; row++) {
+        for (var col = 0; col < 8; col++) {
+            var square = MakeSquare(row, col);
+            flipTable[square] = MakeSquare(7 - row, col);
+        }
+    }
+
+    pieceSquareAdj[piecePawn] = MakeTable(pawnAdj);
+    pieceSquareAdj[pieceKnight] = MakeTable(knightAdj);
+    pieceSquareAdj[pieceBishop] = MakeTable(bishopAdj);
+    pieceSquareAdj[pieceRook] = MakeTable(rookAdj);
+    pieceSquareAdj[pieceQueen] = MakeTable(emptyAdj);
+    pieceSquareAdj[pieceKing] = MakeTable(kingAdj);
+
+    var pieceDeltas = [[], [], g_knightDeltas, g_bishopDeltas, g_rookDeltas, g_queenDeltas, g_queenDeltas];
+
+    for (var i = 0; i < 256; i++) {
+        g_vectorDelta[i] = new Object();
+        g_vectorDelta[i].delta = 0;
+        g_vectorDelta[i].pieceMask = new Array(2);
+        g_vectorDelta[i].pieceMask[0] = 0;
+        g_vectorDelta[i].pieceMask[1] = 0;
+    }
+
+    for (var row = 0; row < 0x80; row += 0x10)
+        for (var col = 0; col < 0x8; col++) {
+            var square = row | col;
+
+            var index = square - (square - 17) + 128;
+            g_vectorDelta[index].pieceMask[colorWhite >> 3] |= (1 << piecePawn);
+            index = square - (square - 15) + 128;
+            g_vectorDelta[index].pieceMask[colorWhite >> 3] |= (1 << piecePawn);
+
+            index = square - (square + 17) + 128;
+            g_vectorDelta[index].pieceMask[0] |= (1 << piecePawn);
+            index = square - (square + 15) + 128;
+            g_vectorDelta[index].pieceMask[0] |= (1 << piecePawn);
+
+            for (var i = pieceKnight; i <= pieceKing; i++) {
+                for (var dir = 0; dir < pieceDeltas[i].length; dir++) {
+                    var target = square + pieceDeltas[i][dir];
+                    while (!(target & 0x88)) {
+                        index = square - target + 128;
+                        g_vectorDelta[index].pieceMask[colorWhite >> 3] |= (1 << i);
+                        g_vectorDelta[index].pieceMask[0] |= (1 << i);
+
+                        var flip = -1;
+                        if (square < target) flip = 1;
+
+                        if ((square & 0xF0) == (target & 0xF0)) {
+                            g_vectorDelta[index].delta = flip * 1;
+                        } else if ((square & 0x0F) == (target & 0x0F)) {
+                            g_vectorDelta[index].delta = flip * 16;
+                        } else if ((square % 15) == (target % 15)) {
+                            g_vectorDelta[index].delta = flip * 15;
+                        } else if ((square % 17) == (target % 17)) {
+                            g_vectorDelta[index].delta = flip * 17;
+                        }
+
+                        if (i == pieceKnight) {
+                            g_vectorDelta[index].delta = pieceDeltas[i][dir];
+                            break;
+                        }
+                        if (i == pieceKing) break;
+                        target += pieceDeltas[i][dir];
+                    }
+                }
+            }
+        }
+
+    InitializeEval();
+    InitializeFromFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+}
+
+function InitializeEval() {
+    g_mobUnit = new Array(2);
+    for (var i = 0; i < 2; i++) {
+        g_mobUnit[i] = new Array();
+        var enemy = i == 0 ? 0x10 : 8;
+        var friend = i == 0 ? 8 : 0x10;
+        g_mobUnit[i][0] = 1;
+        g_mobUnit[i][0x80] = 0;
+        g_mobUnit[i][enemy | piecePawn] = 1;
+        g_mobUnit[i][enemy | pieceBishop] = 2;
+        g_mobUnit[i][enemy | pieceKnight] = 2;
+        g_mobUnit[i][enemy | pieceRook] = 4;
+        g_mobUnit[i][enemy | pieceQueen] = 6;
+        g_mobUnit[i][enemy | pieceKing] = 6;
+        g_mobUnit[i][friend | piecePawn] = 0;
+        g_mobUnit[i][friend | pieceBishop] = 0;
+        g_mobUnit[i][friend | pieceKnight] = 0;
+        g_mobUnit[i][friend | pieceRook] = 0;
+        g_mobUnit[i][friend | pieceQueen] = 0;
+        g_mobUnit[i][friend | pieceKing] = 0;
+    }
+}
+
+function SetHash() {
+    var result = {};
+    result.hashKeyLow = 0;
+    result.hashKeyHigh = 0;
+
+    for (var i = 0; i < 256; i++) {
+        var piece = g_board[i];
+        if (piece & 0x18) {
+            result.hashKeyLow ^= g_zobristLow[i][piece & 0xF];
+            result.hashKeyHigh ^= g_zobristHigh[i][piece & 0xF];
+        }
+    }
+    if (!g_toMove) {
+        result.hashKeyLow ^= g_zobristBlackLow;
+        result.hashKeyHigh ^= g_zobristBlackHigh;
+    }
+    return result;
+}
+
+function InitializeFromFen(fen) {
+    var chunks = fen.split(' ');
+
+    for (var i = 0; i < 256; i++) g_board[i] = 0x80;
+
+    var row = 0;
+    var col = 0;
+    var pieces = chunks[0];
+    for (var i = 0; i < pieces.length; i++) {
+        var c = pieces.charAt(i);
+        if (c == '/') { row++; col = 0; }
+        else {
+            if (c >= '0' && c <= '9') {
+                for (var j = 0; j < parseInt(c); j++) {
+                    g_board[MakeSquare(row, col)] = 0;
+                    col++;
+                }
+            } else {
+                var isBlack = c >= 'a' && c <= 'z';
+                var piece = isBlack ? colorBlack : colorWhite;
+                if (!isBlack) c = c.toLowerCase();
+                switch (c) {
+                    case 'p': piece |= piecePawn; break;
+                    case 'b': piece |= pieceBishop; break;
+                    case 'n': piece |= pieceKnight; break;
+                    case 'r': piece |= pieceRook; break;
+                    case 'q': piece |= pieceQueen; break;
+                    case 'k': piece |= pieceKing; break;
+                }
+                g_board[MakeSquare(row, col)] = piece;
+                col++;
+            }
+        }
+    }
+
+    InitializePieceList();
+
+    g_toMove = chunks[1].charAt(0) == 'w' ? colorWhite : 0;
+    var them = 8 - g_toMove;
+
+    g_castleRights = 0;
+    if (chunks[2].indexOf('K') != -1) g_castleRights |= 1;
+    if (chunks[2].indexOf('Q') != -1) g_castleRights |= 2;
+    if (chunks[2].indexOf('k') != -1) g_castleRights |= 4;
+    if (chunks[2].indexOf('q') != -1) g_castleRights |= 8;
+
+    g_enPassentSquare = -1;
+    if (chunks[3].indexOf('-') == -1) {
+        var col2 = chunks[3].charAt(0).charCodeAt() - 'a'.charCodeAt();
+        var row2 = 8 - (chunks[3].charAt(1).charCodeAt() - '0'.charCodeAt());
+        g_enPassentSquare = MakeSquare(row2, col2);
+    }
+
+    var hashResult = SetHash();
+    g_hashKeyLow = hashResult.hashKeyLow;
+    g_hashKeyHigh = hashResult.hashKeyHigh;
+
+    g_baseEval = 0;
+    for (var i = 0; i < 256; i++) {
+        if (g_board[i] & colorWhite) {
+            g_baseEval += pieceSquareAdj[g_board[i] & 0x7][i];
+            g_baseEval += materialTable[g_board[i] & 0x7];
+        } else if (g_board[i] & colorBlack) {
+            g_baseEval -= pieceSquareAdj[g_board[i] & 0x7][flipTable[i]];
+            g_baseEval -= materialTable[g_board[i] & 0x7];
+        }
+    }
+    if (!g_toMove) g_baseEval = -g_baseEval;
+
+    g_move50 = 0;
+    g_inCheck = IsSquareAttackable(g_pieceList[(g_toMove | pieceKing) << 4], them);
+
+    return '';
+}
+
+function InitializePieceList() {
+    for (var i = 0; i < 16; i++) {
+        g_pieceCount[i] = 0;
+        for (var j = 0; j < 16; j++) g_pieceList[(i << 4) | j] = 0;
+    }
+    for (var i = 0; i < 256; i++) {
+        g_pieceIndex[i] = 0;
+        if (g_board[i] & (colorWhite | colorBlack)) {
+            var piece = g_board[i] & 0xF;
+            g_pieceList[(piece << 4) | g_pieceCount[piece]] = i;
+            g_pieceIndex[i] = g_pieceCount[piece];
+            g_pieceCount[piece]++;
+        }
+    }
+}
+
+function UndoHistory(ep, castleRights, inCheck, baseEval, hashKeyLow, hashKeyHigh, move50, captured) {
+    this.ep = ep;
+    this.castleRights = castleRights;
+    this.inCheck = inCheck;
+    this.baseEval = baseEval;
+    this.hashKeyLow = hashKeyLow;
+    this.hashKeyHigh = hashKeyHigh;
+    this.move50 = move50;
+    this.captured = captured;
+}
+
+function MakeMove(move) {
+    var me = g_toMove >> 3;
+    var otherColor = 8 - g_toMove;
+
+    var flags = move & 0xFF0000;
+    var to = (move >> 8) & 0xFF;
+    var from = move & 0xFF;
+    var captured = g_board[to];
+    var piece = g_board[from];
+    var epcEnd = to;
+
+    if (flags & moveflagEPC) {
+        epcEnd = me ? (to + 0x10) : (to - 0x10);
+        captured = g_board[epcEnd];
+        g_board[epcEnd] = pieceEmpty;
+    }
+
+    g_moveUndoStack[g_moveCount] = new UndoHistory(g_enPassentSquare, g_castleRights, g_inCheck, g_baseEval, g_hashKeyLow, g_hashKeyHigh, g_move50, captured);
+    g_moveCount++;
+
+    g_enPassentSquare = -1;
+
+    if (flags) {
+        if (flags & moveflagCastleKing) {
+            if (IsSquareAttackable(from + 1, otherColor) ||
+                IsSquareAttackable(from + 2, otherColor)) {
+                g_moveCount--;
+                return false;
+            }
+            var rook = g_board[to + 1];
+            g_hashKeyLow ^= g_zobristLow[to + 1][rook & 0xF];
+            g_hashKeyHigh ^= g_zobristHigh[to + 1][rook & 0xF];
+            g_hashKeyLow ^= g_zobristLow[to - 1][rook & 0xF];
+            g_hashKeyHigh ^= g_zobristHigh[to - 1][rook & 0xF];
+            g_board[to - 1] = rook;
+            g_board[to + 1] = pieceEmpty;
+            g_baseEval -= pieceSquareAdj[rook & 0x7][me == 0 ? flipTable[to + 1] : (to + 1)];
+            g_baseEval += pieceSquareAdj[rook & 0x7][me == 0 ? flipTable[to - 1] : (to - 1)];
+            var rookIndex = g_pieceIndex[to + 1];
+            g_pieceIndex[to - 1] = rookIndex;
+            g_pieceList[((rook & 0xF) << 4) | rookIndex] = to - 1;
+        } else if (flags & moveflagCastleQueen) {
+            if (IsSquareAttackable(from - 1, otherColor) ||
+                IsSquareAttackable(from - 2, otherColor)) {
+                g_moveCount--;
+                return false;
+            }
+            var rook = g_board[to - 2];
+            g_hashKeyLow ^= g_zobristLow[to - 2][rook & 0xF];
+            g_hashKeyHigh ^= g_zobristHigh[to - 2][rook & 0xF];
+            g_hashKeyLow ^= g_zobristLow[to + 1][rook & 0xF];
+            g_hashKeyHigh ^= g_zobristHigh[to + 1][rook & 0xF];
+            g_board[to + 1] = rook;
+            g_board[to - 2] = pieceEmpty;
+            g_baseEval -= pieceSquareAdj[rook & 0x7][me == 0 ? flipTable[to - 2] : (to - 2)];
+            g_baseEval += pieceSquareAdj[rook & 0x7][me == 0 ? flipTable[to + 1] : (to + 1)];
+            var rookIndex = g_pieceIndex[to - 2];
+            g_pieceIndex[to + 1] = rookIndex;
+            g_pieceList[((rook & 0xF) << 4) | rookIndex] = to + 1;
+        }
+    }
+
+    if (captured) {
+        var capturedType = captured & 0xF;
+        g_pieceCount[capturedType]--;
+        var lastPieceSquare = g_pieceList[(capturedType << 4) | g_pieceCount[capturedType]];
+        g_pieceIndex[lastPieceSquare] = g_pieceIndex[epcEnd];
+        g_pieceList[(capturedType << 4) | g_pieceIndex[lastPieceSquare]] = lastPieceSquare;
+        g_pieceList[(capturedType << 4) | g_pieceCount[capturedType]] = 0;
+
+        g_baseEval += materialTable[captured & 0x7];
+        g_baseEval += pieceSquareAdj[captured & 0x7][me ? flipTable[epcEnd] : epcEnd];
+
+        g_hashKeyLow ^= g_zobristLow[epcEnd][capturedType];
+        g_hashKeyHigh ^= g_zobristHigh[epcEnd][capturedType];
+        g_move50 = 0;
+    } else if ((piece & 0x7) == piecePawn) {
+        var diff = to - from;
+        if (diff < 0) diff = -diff;
+        if (diff > 16) g_enPassentSquare = me ? (to + 0x10) : (to - 0x10);
+        g_move50 = 0;
+    }
+
+    g_hashKeyLow ^= g_zobristLow[from][piece & 0xF];
+    g_hashKeyHigh ^= g_zobristHigh[from][piece & 0xF];
+    g_hashKeyLow ^= g_zobristLow[to][piece & 0xF];
+    g_hashKeyHigh ^= g_zobristHigh[to][piece & 0xF];
+    g_hashKeyLow ^= g_zobristBlackLow;
+    g_hashKeyHigh ^= g_zobristBlackHigh;
+
+    g_castleRights &= g_castleRightsMask[from] & g_castleRightsMask[to];
+
+    g_baseEval -= pieceSquareAdj[piece & 0x7][me == 0 ? flipTable[from] : from];
+
+    g_pieceIndex[to] = g_pieceIndex[from];
+    g_pieceList[((piece & 0xF) << 4) | g_pieceIndex[to]] = to;
+
+    if (flags & moveflagPromotion) {
+        var newPiece = piece & (~0x7);
+        if (flags & moveflagPromoteKnight) newPiece |= pieceKnight;
+        else if (flags & moveflagPromoteQueen) newPiece |= pieceQueen;
+        else if (flags & moveflagPromoteBishop) newPiece |= pieceBishop;
+        else newPiece |= pieceRook;
+
+        g_hashKeyLow ^= g_zobristLow[to][piece & 0xF];
+        g_hashKeyHigh ^= g_zobristHigh[to][piece & 0xF];
+        g_board[to] = newPiece;
+        g_hashKeyLow ^= g_zobristLow[to][newPiece & 0xF];
+        g_hashKeyHigh ^= g_zobristHigh[to][newPiece & 0xF];
+
+        g_baseEval += pieceSquareAdj[newPiece & 0x7][me == 0 ? flipTable[to] : to];
+        g_baseEval -= materialTable[piecePawn];
+        g_baseEval += materialTable[newPiece & 0x7];
+
+        var pawnType = piece & 0xF;
+        var promoteType = newPiece & 0xF;
+        g_pieceCount[pawnType]--;
+        var lastPawnSquare = g_pieceList[(pawnType << 4) | g_pieceCount[pawnType]];
+        g_pieceIndex[lastPawnSquare] = g_pieceIndex[to];
+        g_pieceList[(pawnType << 4) | g_pieceIndex[lastPawnSquare]] = lastPawnSquare;
+        g_pieceList[(pawnType << 4) | g_pieceCount[pawnType]] = 0;
+        g_pieceIndex[to] = g_pieceCount[promoteType];
+        g_pieceList[(promoteType << 4) | g_pieceIndex[to]] = to;
+        g_pieceCount[promoteType]++;
+    } else {
+        g_board[to] = g_board[from];
+        g_baseEval += pieceSquareAdj[piece & 0x7][me == 0 ? flipTable[to] : to];
+    }
+    g_board[from] = pieceEmpty;
+
+    g_toMove = otherColor;
+    g_baseEval = -g_baseEval;
+
+    if ((piece & 0x7) == pieceKing || g_inCheck) {
+        if (IsSquareAttackable(g_pieceList[(pieceKing | (8 - g_toMove)) << 4], otherColor)) {
+            UnmakeMove(move);
+            return false;
+        }
+    } else {
+        var kingPos = g_pieceList[(pieceKing | (8 - g_toMove)) << 4];
+        if (ExposesCheck(from, kingPos)) { UnmakeMove(move); return false; }
+        if (epcEnd != to) { if (ExposesCheck(epcEnd, kingPos)) { UnmakeMove(move); return false; } }
+    }
+
+    g_inCheck = false;
+    if (flags <= moveflagEPC) {
+        var theirKingPos = g_pieceList[(pieceKing | g_toMove) << 4];
+        g_inCheck = IsSquareAttackableFrom(theirKingPos, to);
+        if (!g_inCheck) {
+            g_inCheck = ExposesCheck(from, theirKingPos);
+            if (!g_inCheck && epcEnd != to) {
+                g_inCheck = ExposesCheck(epcEnd, theirKingPos);
+            }
+        }
+    } else {
+        g_inCheck = IsSquareAttackable(g_pieceList[(pieceKing | g_toMove) << 4], 8 - g_toMove);
+    }
+
+    g_repMoveStack[g_moveCount - 1] = g_hashKeyLow;
+    g_move50++;
+    return true;
+}
+
+function UnmakeMove(move) {
+    g_toMove = 8 - g_toMove;
+    g_baseEval = -g_baseEval;
+
+    g_moveCount--;
+    g_enPassentSquare = g_moveUndoStack[g_moveCount].ep;
+    g_castleRights = g_moveUndoStack[g_moveCount].castleRights;
+    g_inCheck = g_moveUndoStack[g_moveCount].inCheck;
+    g_baseEval = g_moveUndoStack[g_moveCount].baseEval;
+    g_hashKeyLow = g_moveUndoStack[g_moveCount].hashKeyLow;
+    g_hashKeyHigh = g_moveUndoStack[g_moveCount].hashKeyHigh;
+    g_move50 = g_moveUndoStack[g_moveCount].move50;
+
+    var otherColor = 8 - g_toMove;
+    var me = g_toMove >> 3;
+
+    var flags = move & 0xFF0000;
+    var captured = g_moveUndoStack[g_moveCount].captured;
+    var to = (move >> 8) & 0xFF;
+    var from = move & 0xFF;
+    var piece = g_board[to];
+
+    if (flags) {
+        if (flags & moveflagCastleKing) {
+            var rook = g_board[to - 1];
+            g_board[to + 1] = rook;
+            g_board[to - 1] = pieceEmpty;
+            var rookIndex = g_pieceIndex[to - 1];
+            g_pieceIndex[to + 1] = rookIndex;
+            g_pieceList[((rook & 0xF) << 4) | rookIndex] = to + 1;
+        } else if (flags & moveflagCastleQueen) {
+            var rook = g_board[to + 1];
+            g_board[to - 2] = rook;
+            g_board[to + 1] = pieceEmpty;
+            var rookIndex = g_pieceIndex[to + 1];
+            g_pieceIndex[to - 2] = rookIndex;
+            g_pieceList[((rook & 0xF) << 4) | rookIndex] = to - 2;
+        }
+    }
+
+    if (flags & moveflagPromotion) {
+        piece = (g_board[to] & (~0x7)) | piecePawn;
+        g_board[from] = piece;
+        var pawnType = g_board[from] & 0xF;
+        var promoteType = g_board[to] & 0xF;
+        g_pieceCount[promoteType]--;
+        var lastPromoteSquare = g_pieceList[(promoteType << 4) | g_pieceCount[promoteType]];
+        g_pieceIndex[lastPromoteSquare] = g_pieceIndex[to];
+        g_pieceList[(promoteType << 4) | g_pieceIndex[lastPromoteSquare]] = lastPromoteSquare;
+        g_pieceList[(promoteType << 4) | g_pieceCount[promoteType]] = 0;
+        g_pieceIndex[to] = g_pieceCount[pawnType];
+        g_pieceList[(pawnType << 4) | g_pieceIndex[to]] = to;
+        g_pieceCount[pawnType]++;
+    } else {
+        g_board[from] = g_board[to];
+    }
+
+    var epcEnd = to;
+    if (flags & moveflagEPC) {
+        if (g_toMove == colorWhite) epcEnd = to + 0x10;
+        else epcEnd = to - 0x10;
+        g_board[to] = pieceEmpty;
+    }
+
+    g_board[epcEnd] = captured;
+
+    g_pieceIndex[from] = g_pieceIndex[to];
+    g_pieceList[((piece & 0xF) << 4) | g_pieceIndex[from]] = from;
+
+    if (captured) {
+        var captureType = captured & 0xF;
+        g_pieceIndex[epcEnd] = g_pieceCount[captureType];
+        g_pieceList[(captureType << 4) | g_pieceCount[captureType]] = epcEnd;
+        g_pieceCount[captureType]++;
+    }
+}
+
+function ExposesCheck(from, kingPos) {
+    var index = kingPos - from + 128;
+    if ((g_vectorDelta[index].pieceMask[0] & (1 << (pieceQueen))) != 0) {
+        var delta = g_vectorDelta[index].delta;
+        var pos = kingPos + delta;
+        while (g_board[pos] == 0) pos += delta;
+        var piece = g_board[pos];
+        if (((piece & (g_board[kingPos] ^ 0x18)) & 0x18) == 0) return false;
+        var backwardIndex = pos - kingPos + 128;
+        return (g_vectorDelta[backwardIndex].pieceMask[(piece >> 3) & 1] & (1 << (piece & 0x7))) != 0;
+    }
+    return false;
+}
+
+function IsSquareAttackableFrom(target, from) {
+    var index = from - target + 128;
+    var piece = g_board[from];
+    if (g_vectorDelta[index].pieceMask[(piece >> 3) & 1] & (1 << (piece & 0x7))) {
+        var inc = g_vectorDelta[index].delta;
+        do {
+            from += inc;
+            if (from == target) return true;
+        } while (g_board[from] == 0);
+    }
+    return false;
+}
+
+function IsSquareAttackable(target, color) {
+    var inc = color ? -16 : 16;
+    var pawn = (color ? colorWhite : colorBlack) | 1;
+    if (g_board[target - (inc - 1)] == pawn) return true;
+    if (g_board[target - (inc + 1)] == pawn) return true;
+
+    for (var i = 2; i <= 6; i++) {
+        var index = (color | i) << 4;
+        var square = g_pieceList[index];
+        while (square != 0) {
+            if (IsSquareAttackableFrom(target, square)) return true;
+            square = g_pieceList[++index];
+        }
+    }
+    return false;
+}
+
+function GenerateMove(from, to) { return from | (to << 8); }
+function GenerateMove(from, to, flags) { return from | (to << 8) | flags; }
+
+function GenerateValidMoves() {
+    var moveList = [];
+    var allMoves = [];
+    GenerateCaptureMoves(allMoves, null);
+    GenerateAllMoves(allMoves);
+    for (var i = allMoves.length - 1; i >= 0; i--) {
+        if (MakeMove(allMoves[i])) {
+            moveList[moveList.length] = allMoves[i];
+            UnmakeMove(allMoves[i]);
+        }
+    }
+    return moveList;
+}
+
+function MovePawnTo(moveStack, from, to) {
+    if (g_toMove == 8) {
+        if ((to >> 4) == 2) {
+            moveStack[moveStack.length] = GenerateMove(from, to, moveflagPromotion | moveflagPromoteQueen);
+            moveStack[moveStack.length] = GenerateMove(from, to, moveflagPromotion | moveflagPromoteKnight);
+            moveStack[moveStack.length] = GenerateMove(from, to, moveflagPromotion | moveflagPromoteRook);
+            moveStack[moveStack.length] = GenerateMove(from, to, moveflagPromotion | moveflagPromoteBishop);
+        } else {
+            moveStack[moveStack.length] = GenerateMove(from, to);
+        }
+    } else {
+        if ((to >> 4) == 9) {
+            moveStack[moveStack.length] = GenerateMove(from, to, moveflagPromotion | moveflagPromoteQueen);
+            moveStack[moveStack.length] = GenerateMove(from, to, moveflagPromotion | moveflagPromoteKnight);
+            moveStack[moveStack.length] = GenerateMove(from, to, moveflagPromotion | moveflagPromoteRook);
+            moveStack[moveStack.length] = GenerateMove(from, to, moveflagPromotion | moveflagPromoteBishop);
+        } else {
+            moveStack[moveStack.length] = GenerateMove(from, to);
+        }
+    }
+}
+
+function GeneratePawnMoves(moveStack, from) {
+    var dir = g_toMove == 8 ? -16 : 16;
+    var startRow = g_toMove == 8 ? 6 : 1;
+    var promotionRowShift = g_toMove == 8 ? 2 : 9;
+
+    var to = from + dir;
+    if (g_board[to] == 0) {
+        if ((to >> 4) == promotionRowShift) {
+            moveStack[moveStack.length] = GenerateMove(from, to, moveflagPromotion | moveflagPromoteQueen);
+            moveStack[moveStack.length] = GenerateMove(from, to, moveflagPromotion | moveflagPromoteKnight);
+            moveStack[moveStack.length] = GenerateMove(from, to, moveflagPromotion | moveflagPromoteRook);
+            moveStack[moveStack.length] = GenerateMove(from, to, moveflagPromotion | moveflagPromoteBishop);
+        } else {
+            moveStack[moveStack.length] = GenerateMove(from, to);
+        }
+        if (((from >> 4) - 2) == startRow) {
+            var to2 = from + dir * 2;
+            if (g_board[to2] == 0) moveStack[moveStack.length] = GenerateMove(from, to2);
+        }
+    }
+}
+
+function GenerateAllMoves(moveStack) {
+    var from, to, pieceIdx;
+
+    pieceIdx = (g_toMove | 1) << 4;
+    from = g_pieceList[pieceIdx++];
+    while (from != 0) {
+        GeneratePawnMoves(moveStack, from);
+        from = g_pieceList[pieceIdx++];
+    }
+
+    pieceIdx = (g_toMove | 2) << 4;
+    from = g_pieceList[pieceIdx++];
+    while (from != 0) {
+        to = from + 31; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from + 33; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from + 14; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from - 14; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from - 31; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from - 33; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from + 18; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from - 18; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+        from = g_pieceList[pieceIdx++];
+    }
+
+    pieceIdx = (g_toMove | 3) << 4;
+    from = g_pieceList[pieceIdx++];
+    while (from != 0) {
+        to = from - 15; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to -= 15; }
+        to = from - 17; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to -= 17; }
+        to = from + 15; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to += 15; }
+        to = from + 17; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to += 17; }
+        from = g_pieceList[pieceIdx++];
+    }
+
+    pieceIdx = (g_toMove | 4) << 4;
+    from = g_pieceList[pieceIdx++];
+    while (from != 0) {
+        to = from - 1; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to--; }
+        to = from + 1; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to++; }
+        to = from + 16; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to += 16; }
+        to = from - 16; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to -= 16; }
+        from = g_pieceList[pieceIdx++];
+    }
+
+    pieceIdx = (g_toMove | 5) << 4;
+    from = g_pieceList[pieceIdx++];
+    while (from != 0) {
+        to = from - 15; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to -= 15; }
+        to = from - 17; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to -= 17; }
+        to = from + 15; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to += 15; }
+        to = from + 17; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to += 17; }
+        to = from - 1; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to--; }
+        to = from + 1; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to++; }
+        to = from + 16; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to += 16; }
+        to = from - 16; while (g_board[to] == 0) { moveStack[moveStack.length] = GenerateMove(from, to); to -= 16; }
+        from = g_pieceList[pieceIdx++];
+    }
+
+    pieceIdx = (g_toMove | 6) << 4;
+    from = g_pieceList[pieceIdx];
+    to = from - 15; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+    to = from - 17; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+    to = from + 15; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+    to = from + 17; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+    to = from - 1; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+    to = from + 1; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+    to = from - 16; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+    to = from + 16; if (g_board[to] == 0) moveStack[moveStack.length] = GenerateMove(from, to);
+
+    if (!g_inCheck) {
+        var castleRights = g_castleRights;
+        if (!g_toMove) castleRights >>= 2;
+        if (castleRights & 1) {
+            if (g_board[from + 1] == pieceEmpty && g_board[from + 2] == pieceEmpty) {
+                moveStack[moveStack.length] = GenerateMove(from, from + 0x02, moveflagCastleKing);
+            }
+        }
+        if (castleRights & 2) {
+            if (g_board[from - 1] == pieceEmpty && g_board[from - 2] == pieceEmpty && g_board[from - 3] == pieceEmpty) {
+                moveStack[moveStack.length] = GenerateMove(from, from - 0x02, moveflagCastleQueen);
+            }
+        }
+    }
+}
+
+function GenerateCaptureMoves(moveStack, moveScores) {
+    var from, to, pieceIdx;
+    var inc = (g_toMove == 8) ? -16 : 16;
+    var enemy = g_toMove == 8 ? 0x10 : 0x8;
+
+    pieceIdx = (g_toMove | 1) << 4;
+    from = g_pieceList[pieceIdx++];
+    while (from != 0) {
+        to = from + inc - 1;
+        if (g_board[to] & enemy) MovePawnTo(moveStack, from, to);
+        to = from + inc + 1;
+        if (g_board[to] & enemy) MovePawnTo(moveStack, from, to);
+        from = g_pieceList[pieceIdx++];
+    }
+
+    if (g_enPassentSquare != -1) {
+        var inc2 = (g_toMove == colorWhite) ? -16 : 16;
+        var pawn = g_toMove | piecePawn;
+        var from2 = g_enPassentSquare - (inc2 + 1);
+        if ((g_board[from2] & 0xF) == pawn) {
+            moveStack[moveStack.length] = GenerateMove(from2, g_enPassentSquare, moveflagEPC);
+        }
+        from2 = g_enPassentSquare - (inc2 - 1);
+        if ((g_board[from2] & 0xF) == pawn) {
+            moveStack[moveStack.length] = GenerateMove(from2, g_enPassentSquare, moveflagEPC);
+        }
+    }
+
+    pieceIdx = (g_toMove | 2) << 4;
+    from = g_pieceList[pieceIdx++];
+    while (from != 0) {
+        to = from + 31; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from + 33; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from + 14; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from - 14; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from - 31; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from - 33; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from + 18; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from - 18; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        from = g_pieceList[pieceIdx++];
+    }
+
+    pieceIdx = (g_toMove | 3) << 4;
+    from = g_pieceList[pieceIdx++];
+    while (from != 0) {
+        to = from; do { to -= 15; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from; do { to -= 17; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from; do { to += 15; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from; do { to += 17; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        from = g_pieceList[pieceIdx++];
+    }
+
+    pieceIdx = (g_toMove | 4) << 4;
+    from = g_pieceList[pieceIdx++];
+    while (from != 0) {
+        to = from; do { to--; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from; do { to++; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from; do { to += 16; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from; do { to -= 16; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        from = g_pieceList[pieceIdx++];
+    }
+
+    pieceIdx = (g_toMove | 5) << 4;
+    from = g_pieceList[pieceIdx++];
+    while (from != 0) {
+        to = from; do { to -= 15; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from; do { to -= 17; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from; do { to += 15; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from; do { to += 17; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from; do { to--; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from; do { to++; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from; do { to += 16; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        to = from; do { to -= 16; } while (g_board[to] == 0); if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+        from = g_pieceList[pieceIdx++];
+    }
+
+    pieceIdx = (g_toMove | 6) << 4;
+    from = g_pieceList[pieceIdx];
+    to = from - 15; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+    to = from - 17; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+    to = from + 15; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+    to = from + 17; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+    to = from - 1; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+    to = from + 1; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+    to = from - 16; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+    to = from + 16; if (g_board[to] & enemy) moveStack[moveStack.length] = GenerateMove(from, to);
+}
+
+function See(move) {
+    var from = move & 0xFF;
+    var to = (move >> 8) & 0xFF;
+    var captured = g_board[to];
+    if (!(captured & 0x7)) return true;
+    return materialTable[captured & 0x7] >= materialTable[g_board[from] & 0x7];
+}
+
+function Mobility(color) {
+    var result = 0;
+    var from, to, mob, pieceIdx;
+    var enemy = color == 8 ? 0x10 : 0x8;
+    var mobUnit = color == 8 ? g_mobUnit[0] : g_mobUnit[1];
+
+    mob = -3;
+    pieceIdx = (color | 2) << 4;
+    from = g_pieceList[pieceIdx++];
+    while (from != 0) {
+        mob += mobUnit[g_board[from + 31]];
+        mob += mobUnit[g_board[from + 33]];
+        mob += mobUnit[g_board[from + 14]];
+        mob += mobUnit[g_board[from - 14]];
+        mob += mobUnit[g_board[from - 31]];
+        mob += mobUnit[g_board[from - 33]];
+        mob += mobUnit[g_board[from + 18]];
+        mob += mobUnit[g_board[from - 18]];
+        from = g_pieceList[pieceIdx++];
+    }
+    result += 65 * mob;
+
+    mob = -4;
+    pieceIdx = (color | 3) << 4;
+    from = g_pieceList[pieceIdx++];
+    while (from != 0) {
+        to = from - 15; while (g_board[to] == 0) { to -= 15; mob++; }
+        if (g_board[to] & enemy) {
+            mob++;
+            if (!(g_board[to] & piecePawn)) {
+                to -= 15; while (g_board[to] == 0) to -= 15;
+                mob += mobUnit[g_board[to]] << 2;
+            }
+        }
+        to = from - 17; while (g_board[to] == 0) { to -= 17; mob++; }
+        if (g_board[to] & enemy) {
+            mob++;
+            if (!(g_board[to] & piecePawn)) {
+                to -= 17; while (g_board[to] == 0) to -= 17;
+                mob += mobUnit[g_board[to]] << 2;
+            }
+        }
+        to = from + 15; while (g_board[to] == 0) { to += 15; mob++; }
+        if (g_board[to] & enemy) {
+            mob++;
+            if (!(g_board[to] & piecePawn)) {
+                to += 15; while (g_board[to] == 0) to += 15;
+                mob += mobUnit[g_board[to]] << 2;
+            }
+        }
+        to = from + 17; while (g_board[to] == 0) { to += 17; mob++; }
+        if (g_board[to] & enemy) {
+            mob++;
+            if (!(g_board[to] & piecePawn)) {
+                to += 17; while (g_board[to] == 0) to += 17;
+                mob += mobUnit[g_board[to]] << 2;
+            }
+        }
+        from = g_pieceList[pieceIdx++];
+    }
+    result += 44 * mob;
+
+    mob = -4;
+    pieceIdx = (color | 4) << 4;
+    from = g_pieceList[pieceIdx++];
+    while (from != 0) {
+        to = from - 1; while (g_board[to] == 0) { to--; mob++; } if (g_board[to] & enemy) mob++;
+        to = from + 1; while (g_board[to] == 0) { to++; mob++; } if (g_board[to] & enemy) mob++;
+        to = from + 16; while (g_board[to] == 0) { to += 16; mob++; } if (g_board[to] & enemy) mob++;
+        to = from - 16; while (g_board[to] == 0) { to -= 16; mob++; } if (g_board[to] & enemy) mob++;
+        from = g_pieceList[pieceIdx++];
+    }
+    result += 25 * mob;
+
+    mob = -2;
+    pieceIdx = (color | 5) << 4;
+    from = g_pieceList[pieceIdx++];
+    while (from != 0) {
+        to = from - 15; while (g_board[to] == 0) { to -= 15; mob++; } if (g_board[to] & enemy) mob++;
+        to = from - 17; while (g_board[to] == 0) { to -= 17; mob++; } if (g_board[to] & enemy) mob++;
+        to = from + 15; while (g_board[to] == 0) { to += 15; mob++; } if (g_board[to] & enemy) mob++;
+        to = from + 17; while (g_board[to] == 0) { to += 17; mob++; } if (g_board[to] & enemy) mob++;
+        to = from - 1; while (g_board[to] == 0) { to--; mob++; } if (g_board[to] & enemy) mob++;
+        to = from + 1; while (g_board[to] == 0) { to++; mob++; } if (g_board[to] & enemy) mob++;
+        to = from + 16; while (g_board[to] == 0) { to += 16; mob++; } if (g_board[to] & enemy) mob++;
+        to = from - 16; while (g_board[to] == 0) { to -= 16; mob++; } if (g_board[to] & enemy) mob++;
+        from = g_pieceList[pieceIdx++];
+    }
+    result += 22 * mob;
+
+    return result;
+}
+
+function Evaluate() {
+    var curEval = g_baseEval;
+    var evalAdjust = 0;
+
+    if (g_pieceList[pieceQueen << 4] == 0)
+        evalAdjust -= pieceSquareAdj[pieceKing][g_pieceList[(colorWhite | pieceKing) << 4]];
+    if (g_pieceList[(colorWhite | pieceQueen) << 4] == 0)
+        evalAdjust += pieceSquareAdj[pieceKing][flipTable[g_pieceList[pieceKing << 4]]];
+
+    if (g_pieceCount[pieceBishop] >= 2) evalAdjust -= 500;
+    if (g_pieceCount[pieceBishop | colorWhite] >= 2) evalAdjust += 500;
+
+    var mobility = Mobility(8) - Mobility(0);
+    if (g_toMove == 0) { curEval -= mobility; curEval -= evalAdjust; }
+    else { curEval += mobility; curEval += evalAdjust; }
+    return curEval;
+}
+
+function ScoreMove(move) {
+    var moveTo = (move >> 8) & 0xFF;
+    var captured = g_board[moveTo] & 0x7;
+    var piece = g_board[move & 0xFF];
+    if (captured != 0) {
+        return (captured << 5) - (piece & 0x7);
+    }
+    return historyTable[piece & 0xF][moveTo];
+}
+
+function StoreHash(value, flags, ply, move, depth) {
+    if (value >= maxMateBuffer) value += depth;
+    else if (value <= minMateBuffer) value -= depth;
+    g_hashTable[g_hashKeyLow & g_hashMask] = new HashEntry(g_hashKeyHigh, value, flags, ply, move);
+}
+
+function IsHashMoveValid(hashMove) {
+    if (!hashMove) return false;
+    var from = hashMove & 0xFF;
+    var to = (hashMove >> 8) & 0xFF;
+    var ourPiece = g_board[from];
+    var pieceType = ourPiece & 0x7;
+    if (pieceType < piecePawn || pieceType > pieceKing) return false;
+    if (g_toMove != (ourPiece & 0x8)) return false;
+    if (g_board[to] != 0 && (g_toMove == (g_board[to] & 0x8))) return false;
+    if (pieceType == piecePawn) {
+        if (hashMove & moveflagEPC) return false;
+        var dir = to - from;
+        if ((g_toMove == colorWhite) != (dir < 0)) return false;
+        var row = to & 0xF0;
+        if (((row == 0x90 && !g_toMove) || (row == 0x20 && g_toMove)) != (hashMove & moveflagPromotion)) return false;
+        if (dir == -16 || dir == 16) return g_board[to] == 0;
+        else if (dir == -15 || dir == -17 || dir == 15 || dir == 17) return g_board[to] != 0;
+        else if (dir == -32) {
+            if (row != 0x60) return false;
+            if (g_board[to] != 0) return false;
+            if (g_board[from - 16] != 0) return false;
+        } else if (dir == 32) {
+            if (row != 0x50) return false;
+            if (g_board[to] != 0) return false;
+            if (g_board[from + 16] != 0) return false;
+        } else return false;
+        return true;
+    } else {
+        if (hashMove >> 16) return false;
+        return IsSquareAttackableFrom(to, from);
+    }
+}
+
+function IsRepDraw() {
+    var stop = g_moveCount - 1 - g_move50;
+    stop = stop < 0 ? 0 : stop;
+    for (var i = g_moveCount - 5; i >= stop; i -= 2) {
+        if (g_repMoveStack[i] == g_hashKeyLow) return true;
+    }
+    return false;
+}
+
+function MovePicker(hashMove, depth, killer1, killer2) {
+    this.hashMove = hashMove;
+    this.depth = depth;
+    this.killer1 = killer1;
+    this.killer2 = killer2;
+    this.moves = [];
+    this.losingCaptures = null;
+    this.moveCount = 0;
+    this.atMove = -1;
+    this.moveScores = null;
+    this.stage = 0;
+
+    this.nextMove = function () {
+        if (++this.atMove == this.moveCount) {
+            this.stage++;
+            if (this.stage == 1) {
+                if (this.hashMove != null && IsHashMoveValid(this.hashMove)) {
+                    this.moves[0] = this.hashMove;
+                    this.moveCount = 1;
+                }
+                if (this.moveCount != 1) { this.hashMove = null; this.stage++; }
+            }
+            if (this.stage == 2) {
+                GenerateCaptureMoves(this.moves, null);
+                this.moveCount = this.moves.length;
+                this.moveScores = new Array(this.moveCount);
+                for (var i = this.atMove; i < this.moveCount; i++) {
+                    var captured = g_board[(this.moves[i] >> 8) & 0xFF] & 0x7;
+                    var pieceType = g_board[this.moves[i] & 0xFF] & 0x7;
+                    this.moveScores[i] = (captured << 5) - pieceType;
+                }
+                if (this.atMove == this.moveCount) this.stage++;
+            }
+            if (this.stage == 3) {
+                if (IsHashMoveValid(this.killer1) && this.killer1 != this.hashMove) {
+                    this.moves[this.moves.length] = this.killer1;
+                    this.moveCount = this.moves.length;
+                } else { this.killer1 = 0; this.stage++; }
+            }
+            if (this.stage == 4) {
+                if (IsHashMoveValid(this.killer2) && this.killer2 != this.hashMove) {
+                    this.moves[this.moves.length] = this.killer2;
+                    this.moveCount = this.moves.length;
+                } else { this.killer2 = 0; this.stage++; }
+            }
+            if (this.stage == 5) {
+                GenerateAllMoves(this.moves);
+                this.moveCount = this.moves.length;
+                for (var i = this.atMove; i < this.moveCount; i++) this.moveScores[i] = ScoreMove(this.moves[i]);
+                if (this.atMove == this.moveCount) this.stage++;
+            }
+            if (this.stage == 6) {
+                if (this.losingCaptures != null) {
+                    for (var i = 0; i < this.losingCaptures.length; i++) {
+                        this.moves[this.moves.length] = this.losingCaptures[i];
+                    }
+                    for (var i = this.atMove; i < this.moveCount; i++) this.moveScores[i] = ScoreMove(this.moves[i]);
+                    this.moveCount = this.moves.length;
+                }
+                if (this.atMove == this.moveCount) this.stage++;
+            }
+            if (this.stage == 7) return 0;
+        }
+
+        var bestMove = this.atMove;
+        for (var j = this.atMove + 1; j < this.moveCount; j++) {
+            if (this.moveScores[j] > this.moveScores[bestMove]) bestMove = j;
+        }
+        if (bestMove != this.atMove) {
+            var tmpMove = this.moves[this.atMove];
+            this.moves[this.atMove] = this.moves[bestMove];
+            this.moves[bestMove] = tmpMove;
+            var tmpScore = this.moveScores[this.atMove];
+            this.moveScores[this.atMove] = this.moveScores[bestMove];
+            this.moveScores[bestMove] = tmpScore;
+        }
+
+        var candidateMove = this.moves[this.atMove];
+        if ((this.stage > 1 && candidateMove == this.hashMove) ||
+            (this.stage > 3 && candidateMove == this.killer1) ||
+            (this.stage > 4 && candidateMove == this.killer2)) {
+            return this.nextMove();
+        }
+        if (this.stage == 2 && !See(candidateMove)) {
+            if (this.losingCaptures == null) this.losingCaptures = [];
+            this.losingCaptures[this.losingCaptures.length] = candidateMove;
+            return this.nextMove();
+        }
+        return this.moves[this.atMove];
+    };
+}
+
+function QSearch(alpha, beta, ply) {
+    if (!g_searchValid) return alpha;
+    g_qNodeCount++;
+    if ((g_qNodeCount & 127) == 127 && (new Date()).getTime() - g_startTime > g_timeout) {
+        g_searchValid = false;
+        return alpha;
+    }
+
+    var realEval = g_inCheck ? (minEval + 1) : Evaluate();
+    if (realEval >= beta) return realEval;
+    if (realEval > alpha) alpha = realEval;
+
+    var moves = [];
+    var moveScores = [];
+    var wasInCheck = g_inCheck;
+
+    if (wasInCheck) {
+        GenerateCaptureMoves(moves, null);
+        GenerateAllMoves(moves);
+        for (var i = 0; i < moves.length; i++) moveScores[i] = ScoreMove(moves[i]);
+    } else {
+        GenerateCaptureMoves(moves, null);
+        for (var i = 0; i < moves.length; i++) {
+            var captured = g_board[(moves[i] >> 8) & 0xFF] & 0x7;
+            var pieceType = g_board[moves[i] & 0xFF] & 0x7;
+            moveScores[i] = (captured << 5) - pieceType;
+        }
+    }
+
+    for (var i = 0; i < moves.length; i++) {
+        var bestMove = i;
+        for (var j = moves.length - 1; j > i; j--) {
+            if (moveScores[j] > moveScores[bestMove]) bestMove = j;
+        }
+        if (bestMove != i) {
+            var tmpMove = moves[i]; moves[i] = moves[bestMove]; moves[bestMove] = tmpMove;
+            var tmpScore = moveScores[i]; moveScores[i] = moveScores[bestMove]; moveScores[bestMove] = tmpScore;
+        }
+        if (!wasInCheck && !See(moves[i])) continue;
+        if (!MakeMove(moves[i])) continue;
+        var value = -QSearch(-beta, -alpha, ply - 1);
+        UnmakeMove(moves[i]);
+        if (!g_searchValid) return alpha;
+        if (value > realEval) {
+            if (value >= beta) return value;
+            if (value > alpha) alpha = value;
+            realEval = value;
+        }
+    }
+    return realEval;
+}
+
+function AllCutNode(ply, depth, beta, allowNull) {
+    if (!g_searchValid) return beta - 1;
+    if (ply <= 0) return QSearch(beta - 1, beta, 0);
+
+    if ((g_nodeCount & 127) == 127) {
+        if ((new Date()).getTime() - g_startTime > g_timeout) {
+            g_searchValid = false;
+            return beta - 1;
+        }
+    }
+    g_nodeCount++;
+
+    if (IsRepDraw()) return 0;
+    if (minEval + depth >= beta) return beta;
+    if (maxEval - (depth + 1) < beta) return beta - 1;
+
+    var hashMove = null;
+    var hashNode = g_hashTable[g_hashKeyLow & g_hashMask];
+    if (hashNode != null && hashNode.lock == g_hashKeyHigh) {
+        hashMove = hashNode.bestMove;
+        if (hashNode.hashDepth >= ply) {
+            var hashValue = hashNode.value;
+            if (hashValue >= maxMateBuffer) hashValue -= depth;
+            else if (hashValue <= minMateBuffer) hashValue += depth;
+            if (hashNode.flags == hashflagExact) return hashValue;
+            if (hashNode.flags == hashflagAlpha && hashValue < beta) return hashValue;
+            if (hashNode.flags == hashflagBeta && hashValue >= beta) return hashValue;
+        }
+    }
+
+    if (!g_inCheck && allowNull && beta > minMateBuffer && beta < maxMateBuffer) {
+        if (hashMove == null && ply < 4) {
+            var razorMargin = 2500 + 200 * ply;
+            if (g_baseEval < beta - razorMargin) {
+                var razorBeta = beta - razorMargin;
+                var v = QSearch(razorBeta - 1, razorBeta, 0);
+                if (v < razorBeta) return v;
+            }
+        }
+        if (ply > 1 && g_baseEval >= beta - (ply >= 4 ? 2500 : 0) &&
+            (g_pieceCount[pieceBishop | g_toMove] != 0 ||
+             g_pieceCount[pieceKnight | g_toMove] != 0 ||
+             g_pieceCount[pieceRook | g_toMove] != 0 ||
+             g_pieceCount[pieceQueen | g_toMove] != 0)) {
+            var r = 3 + (ply >= 5 ? 1 : ply / 4);
+            if (g_baseEval - beta > 1500) r++;
+            g_toMove = 8 - g_toMove;
+            g_baseEval = -g_baseEval;
+            g_hashKeyLow ^= g_zobristBlackLow;
+            g_hashKeyHigh ^= g_zobristBlackHigh;
+            var value = -AllCutNode(ply - r, depth + 1, -(beta - 1), false);
+            g_hashKeyLow ^= g_zobristBlackLow;
+            g_hashKeyHigh ^= g_zobristBlackHigh;
+            g_toMove = 8 - g_toMove;
+            g_baseEval = -g_baseEval;
+            if (value >= beta) return beta;
+        }
+    }
+
+    var moveMade = false;
+    var realEval = minEval - 1;
+    var inCheck = g_inCheck;
+    var movePicker = new MovePicker(hashMove, depth, g_killers[depth][0], g_killers[depth][1]);
+
+    for (;;) {
+        var currentMove = movePicker.nextMove();
+        if (currentMove == 0) break;
+        var plyToSearch = ply - 1;
+        if (!MakeMove(currentMove)) continue;
+
+        var value;
+        var doFullSearch = true;
+        if (g_inCheck) {
+            plyToSearch++;
+        } else {
+            var reduced = plyToSearch - (movePicker.atMove > 14 ? 2 : 1);
+            if (movePicker.stage == 5 && movePicker.atMove > 5 && ply >= 3) {
+                value = -AllCutNode(reduced, depth + 1, -(beta - 1), true);
+                doFullSearch = (value >= beta);
+            }
+        }
+        if (doFullSearch) value = -AllCutNode(plyToSearch, depth + 1, -(beta - 1), true);
+        moveMade = true;
+        UnmakeMove(currentMove);
+        if (!g_searchValid) return beta - 1;
+
+        if (value > realEval) {
+            if (value >= beta) {
+                var histTo = (currentMove >> 8) & 0xFF;
+                if (g_board[histTo] == 0) {
+                    var histPiece = g_board[currentMove & 0xFF] & 0xF;
+                    historyTable[histPiece][histTo] += ply * ply;
+                    if (historyTable[histPiece][histTo] > 32767) historyTable[histPiece][histTo] >>= 1;
+                    if (g_killers[depth][0] != currentMove) {
+                        g_killers[depth][1] = g_killers[depth][0];
+                        g_killers[depth][0] = currentMove;
+                    }
+                }
+                StoreHash(value, hashflagBeta, ply, currentMove, depth);
+                return value;
+            }
+            realEval = value;
+            hashMove = currentMove;
+        }
+    }
+
+    if (!moveMade) {
+        if (g_inCheck) return minEval + depth;
+        else return 0;
+    }
+    StoreHash(realEval, hashflagAlpha, ply, hashMove, depth);
+    return realEval;
+}
+
+function AlphaBeta(ply, depth, alpha, beta) {
+    if (!g_searchValid) return alpha;
+    if (ply <= 0) return QSearch(alpha, beta, 0);
+    g_nodeCount++;
+    if ((g_nodeCount & 127) == 127 && (new Date()).getTime() - g_startTime > g_timeout) {
+        g_searchValid = false;
+        return alpha;
+    }
+
+    if (depth > 0 && IsRepDraw()) return 0;
+
+    var oldAlpha = alpha;
+    alpha = alpha < minEval + depth ? alpha : minEval + depth;
+    beta = beta > maxEval - (depth + 1) ? beta : maxEval - (depth + 1);
+    if (alpha >= beta) return alpha;
+
+    var hashMove = null;
+    var hashFlag = hashflagAlpha;
+    var hashNode = g_hashTable[g_hashKeyLow & g_hashMask];
+    if (hashNode != null && hashNode.lock == g_hashKeyHigh) {
+        hashMove = hashNode.bestMove;
+    }
+
+    var inCheck = g_inCheck;
+    var moveMade = false;
+    var realEval = minEval;
+    var movePicker = new MovePicker(hashMove, depth, g_killers[depth][0], g_killers[depth][1]);
+
+    for (;;) {
+        var currentMove = movePicker.nextMove();
+        if (currentMove == 0) break;
+        var plyToSearch = ply - 1;
+        if (!MakeMove(currentMove)) continue;
+        if (g_inCheck) plyToSearch++;
+
+        var value;
+        if (moveMade) {
+            value = -AllCutNode(plyToSearch, depth + 1, -alpha, true);
+            if (value > alpha) value = -AlphaBeta(plyToSearch, depth + 1, -beta, -alpha);
+        } else {
+            value = -AlphaBeta(plyToSearch, depth + 1, -beta, -alpha);
+        }
+        moveMade = true;
+        UnmakeMove(currentMove);
+        if (!g_searchValid) return alpha;
+
+        if (value > realEval) {
+            if (value >= beta) {
+                var histTo = (currentMove >> 8) & 0xFF;
+                if (g_board[histTo] == 0) {
+                    var histPiece = g_board[currentMove & 0xFF] & 0xF;
+                    historyTable[histPiece][histTo] += ply * ply;
+                    if (historyTable[histPiece][histTo] > 32767) historyTable[histPiece][histTo] >>= 1;
+                    if (g_killers[depth][0] != currentMove) {
+                        g_killers[depth][1] = g_killers[depth][0];
+                        g_killers[depth][0] = currentMove;
+                    }
+                }
+                StoreHash(value, hashflagBeta, ply, currentMove, depth);
+                return value;
+            }
+            if (value > oldAlpha) { hashFlag = hashflagExact; alpha = value; }
+            realEval = value;
+            hashMove = currentMove;
+        }
+    }
+
+    if (!moveMade) {
+        if (inCheck) return minEval + depth;
+        else return 0;
+    }
+    StoreHash(realEval, hashFlag, ply, hashMove, depth);
+    return realEval;
+}
+
+// =====================================================================
+// PART 3: AI integration
+// =====================================================================
+
+function our_board_to_fen() {
+    var fen = '';
+    for (var r = 0; r < 8; r++) {
+        var empty = 0;
+        for (var c = 0; c < 8; c++) {
+            var p = board[r][c];
+            if (!p) { empty++; }
+            else {
+                if (empty > 0) { fen += empty; empty = 0; }
+                fen += p;
+            }
+        }
+        if (empty > 0) fen += empty;
+        if (r < 7) fen += '/';
+    }
+    fen += ' ' + (turn === 'w' ? 'w' : 'b');
+    fen += ' ';
+    var cr = '';
+    if (castling.wK) cr += 'K';
+    if (castling.wQ) cr += 'Q';
+    if (castling.bK) cr += 'k';
+    if (castling.bQ) cr += 'q';
+    if (cr === '') cr = '-';
+    fen += cr;
+    fen += ' ';
+    if (ep_target) {
+        fen += String.fromCharCode(97 + ep_target.c) + (8 - ep_target.r);
+    } else {
+        fen += '-';
+    }
+    fen += ' 0 1';
+    return fen;
+}
+
+function garbochess_move_to_ours(move) {
+    var from = move & 0xFF;
+    var to = (move >> 8) & 0xFF;
+    return {
+        fr: (from >> 4) - 2,
+        fc: (from & 0xF) - 4,
+        tr: (to >> 4) - 2,
+        tc: (to & 0xF) - 4
+    };
+}
+
+function start_ai() {
+    var fen = our_board_to_fen();
+    InitializeFromFen(fen);
+    selected = null;
+    legal_moves = [];
+    ai_state = {
+        depth: 1,
+        maxDepth: AI_MAX_DEPTH,
+        alpha: minEval,
+        beta: maxEval,
+        bestMove: 0,
+        startTime: (new Date()).getTime(),
+        timeLimit: AI_TIME_LIMIT,
+        retries: 0,
+        frames: 0
+    };
+    g_globalPly++;
+    g_nodeCount = 0;
+    g_qNodeCount = 0;
+}
+
+function ai_step() {
+    if (!ai_state) return true;
+    if (ai_state.depth > ai_state.maxDepth) return true;
+    ai_state.frames++;
+    if (ai_state.frames > 90) return true;
+
+    var now = (new Date()).getTime();
+    var elapsed = now - ai_state.startTime;
+    if (elapsed >= ai_state.timeLimit) return true;
+
+    g_startTime = now;
+    var remain = ai_state.timeLimit - elapsed;
+    g_timeout = remain < AI_FRAME_CAP ? remain : AI_FRAME_CAP;
+    if (g_timeout < 50) g_timeout = 50;
+    g_searchValid = true;
+
+    var value = AlphaBeta(ai_state.depth, 0, ai_state.alpha, ai_state.beta);
+
+    if (!g_searchValid) return true;
+
+    var node = g_hashTable[g_hashKeyLow & g_hashMask];
+    if (node != null && node.lock == g_hashKeyHigh && node.bestMove) {
+        ai_state.bestMove = node.bestMove;
+    }
+
+    if (value > ai_state.alpha && value < ai_state.beta) {
+        ai_state.alpha = value - 500;
+        ai_state.beta = value + 500;
+        if (ai_state.alpha < minEval) ai_state.alpha = minEval;
+        if (ai_state.beta > maxEval) ai_state.beta = maxEval;
+        ai_state.depth++;
+        ai_state.retries = 0;
+    } else if (ai_state.alpha != minEval || ai_state.beta != maxEval) {
+        ai_state.alpha = minEval;
+        ai_state.beta = maxEval;
+        ai_state.retries++;
+        if (ai_state.retries > 3) ai_state.depth++;
+    } else {
+        ai_state.depth++;
+    }
+
+    return ai_state.depth > ai_state.maxDepth;
+}
+
+function fallback_move() {
+    for (var fr = 0; fr < 8; fr++) {
+        for (var fc = 0; fc < 8; fc++) {
+            var p = board[fr][fc];
+            if (!p || piece_color(p) !== turn) continue;
+            for (var tr = 0; tr < 8; tr++) {
+                for (var tc = 0; tc < 8; tc++) {
+                    if (is_legal(board, fr, fc, tr, tc, turn, ep_target, castling)) {
+                        return { fr: fr, fc: fc, tr: tr, tc: tc };
+                    }
+                }
+            }
+        }
+    }
+    return null;
+}
+
+// =====================================================================
+// PART 4: onUpdate, rendering, input
+// =====================================================================
 
 function onUpdate() {
+    if (turn === 'b' && !game_over) {
+        if (!ai_state) start_ai();
+        var done = ai_step();
+        if (done && ai_state) {
+            var move = ai_state.bestMove;
+            ai_state = null;
+            if (move) {
+                var ours = garbochess_move_to_ours(move);
+                if (!execute_move(ours.fr, ours.fc, ours.tr, ours.tc)) {
+                    var fb = fallback_move();
+                    if (fb) execute_move(fb.fr, fb.fc, fb.tr, fb.tc);
+                    else { game_over = true; message = 'No legal move'; }
+                }
+            } else {
+                var fb2 = fallback_move();
+                if (fb2) execute_move(fb2.fr, fb2.fc, fb2.tr, fb2.tc);
+                else { game_over = true; message = 'No legal move'; }
+            }
+        }
+    }
+
     clearScreen();
     render_board();
     render_sidebar();
     render_status();
 }
-
-// ==================== Rendering ====================
 
 function render_board() {
     for (var r = 0; r <= 8; r++) {
@@ -400,11 +2050,9 @@ function render_cell(r, c, x, y) {
     var color = 14;
     if (p) color = piece_color(p) === 'w' ? 14 : 12;
 
-    if (is_cursor) {
-        drawText('[' + ch + ']', 15, x, y);
-    } else if (is_selected) {
-        drawText('{' + ch + '}', 15, x, y);
-    } else if (is_dest) {
+    if (is_cursor) drawText('[' + ch + ']', 15, x, y);
+    else if (is_selected) drawText('{' + ch + '}', 15, x, y);
+    else if (is_dest) {
         var dch = p ? p : '.';
         drawText(' ' + dch + ' ', 10, x, y);
     } else {
@@ -414,7 +2062,7 @@ function render_cell(r, c, x, y) {
 
 function render_sidebar() {
     var sx = 37;
-    drawText('CHESS', 15, sx + 2, 0);
+    drawText('CHESS AI', 15, sx + 1, 0);
     drawText('Turn:', 14, sx, 2);
     drawText(turn === 'w' ? ' White' : ' Black', turn === 'w' ? 14 : 12, sx, 3);
 
@@ -430,6 +2078,9 @@ function render_sidebar() {
         var t = String.fromCharCode(97 + last_move.tc) + (8 - last_move.tr);
         drawText('Last:', 14, sx, 9);
         drawText(' ' + f + '->' + t, 14, sx, 10);
+    }
+    if (ai_state) {
+        drawText('AI: depth ' + ai_state.depth + '/' + ai_state.maxDepth, 12, sx, 12);
     }
 }
 
@@ -448,14 +2099,16 @@ function render_status() {
     }
     drawText(line, (message || in_check) ? 12 : 14, 0, 18);
 
+    if (turn === 'b' && ai_state) {
+        drawText('AI thinking: depth ' + ai_state.depth + '/' + ai_state.maxDepth, 12, 0, 19);
+        return;
+    }
     if (coord_buf.length > 0) {
         drawText('Move: ' + coord_buf + '_', 15, 0, 19);
     } else {
         drawText('Arrows+Enter or type e2e4 then Enter', 8, 0, 19);
     }
 }
-
-// ==================== Input ====================
 
 function onInput(key) {
     if (typeof key === 'string') {
@@ -464,7 +2117,7 @@ function onInput(key) {
     }
 
     if (game_over) {
-        if (key == K_ENTER) reset_game();
+        if (key == K_ENTER) { reset_game(); }
         return;
     }
 
@@ -477,38 +2130,33 @@ function onInput(key) {
         return;
     }
 
+    if (turn !== 'w') return;
+
     if (key == K_BKSP) {
-        if (coord_buf.length > 0) {
-            coord_buf = coord_buf.substring(0, coord_buf.length - 1);
-        } else if (selected) {
-            selected = null; legal_moves = [];
-        }
+        if (coord_buf.length > 0) coord_buf = coord_buf.substring(0, coord_buf.length - 1);
+        else if (selected) { selected = null; legal_moves = []; }
         return;
     }
 
     if (key == K_ENTER) {
-        if (coord_buf.length > 0) {
-            try_coord_move(coord_buf);
-            coord_buf = '';
-        } else {
-            cursor_action();
-        }
+        if (coord_buf.length > 0) { try_coord_move(coord_buf); coord_buf = ''; }
+        else cursor_action();
         return;
     }
 
-    if (key >= 97 && key <= 104) { // a-h
+    if (key >= 97 && key <= 104) {
         if (selected) { selected = null; legal_moves = []; }
         message = '';
         if (coord_buf.length < 5) coord_buf += String.fromCharCode(key);
         return;
     }
-    if (key >= 49 && key <= 56) { // 1-8
+    if (key >= 49 && key <= 56) {
         if (selected) { selected = null; legal_moves = []; }
         message = '';
         if (coord_buf.length < 5) coord_buf += String.fromCharCode(key);
         return;
     }
-    if (key == 45 || key == 120) { // - or x
+    if (key == 45 || key == 120) {
         if (coord_buf.length > 0) coord_buf += String.fromCharCode(key);
         return;
     }
