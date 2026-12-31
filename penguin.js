@@ -11,19 +11,20 @@ var GRID_H = 20;
 var GRID_X = 12;
 var GRID_Y = 0;
 
-var PENGUIN_CHAR  = 'X';
+var PENGUIN_CHAR  = 'O';
 var PENGUIN_COLOR = 10;
-var FLOE_CHAR     = '*';
+var FLOE_CHAR     = '.';
 var FLOE_COLOR    = 11;
+var RIDGE_CHAR    = '*';
+var RIDGE_COLOR   = 15;
 
-var VY            = 0.02;   // было 0.06 Ч медленнее вертикальный дрейф
-var MAX_VX        = 0.04;   // было 0.12 Ч медленнее горизонтальный дрейф
-var ROW_SPACING   = 9;      // было 4 Ч под размер льдин 5Ц9
-var JUMP_MAX      = 5;      // было 3 Ч чтобы перепрыгивать увеличенные промежутки
+var VY            = 0.02;
+var MAX_VX        = 0.04;
+var ROW_SPACING   = 9;
+var JUMP_MAX      = 5;
 var SLOTS_PER_ROW = 4;
 var FLOE_COUNT    = 20;
 
-// Interlocking slots Ч offset between even and odd rows = 3 cells
 var EVEN_SLOTS = [0, 7, 14, 21];
 var ODD_SLOTS  = [3, 10, 17, 24];
 
@@ -69,8 +70,8 @@ function generate_poly_verts() {
     var base_angle = Math.random() * 6.28;
     for (var i = 0; i < sides; i++) {
         var angle = base_angle + (2 * Math.PI * i) / sides + (Math.random() - 0.5) * 0.35;
-        var rx = 2.3 + Math.random() * 1.2;   // горизонтальный радиус (ширина ~5Ц8)
-        var ry = 2.8 + Math.random() * 1.9;   // вертикальный радиус (высота ~5Ц9)
+        var rx = 2.3 + Math.random() * 1.2;
+        var ry = 2.8 + Math.random() * 1.9;
         pts.push([
             4 + rx * Math.cos(angle),
             4.5 + ry * Math.sin(angle)
@@ -93,6 +94,51 @@ function point_in_poly(px, py, verts) {
         }
     }
     return true;
+}
+
+// ---------- Ridge (torosy) generation ----------
+
+function generate_ridge(verts, poly_w, poly_h) {
+    if (poly_w < 4 || poly_h < 4) return [];
+
+    var ridge = [];
+    var mid_y = Math.floor(poly_h / 2);
+    mid_y = Math.max(1, Math.min(poly_h - 2, mid_y));
+
+    // 50% chance: leave a pass (gap) in the ridge
+    var gap_x = -1;
+    if (Math.random() < 0.5 && poly_w >= 5) {
+        gap_x = 1 + rand_int(0, poly_w - 3);
+    }
+
+    for (var x = 0; x < poly_w; x++) {
+        if (x === gap_x) continue;
+        if (point_in_poly(x + 0.5, mid_y + 0.5, verts)) {
+            ridge.push([x, mid_y]);
+        }
+    }
+
+    // Optional thicker ridge (second row)
+    if (Math.random() < 0.4 && mid_y + 1 < poly_h - 1) {
+        for (var x = 0; x < poly_w; x++) {
+            if (x === gap_x) continue;
+            if (point_in_poly(x + 0.5, mid_y + 1.5, verts)) {
+                ridge.push([x, mid_y + 1]);
+            }
+        }
+    }
+
+    // Optional peak above the main ridge
+    if (Math.random() < 0.5 && mid_y > 1) {
+        var peak_x = Math.floor(poly_w / 2);
+        if (peak_x !== gap_x && peak_x >= 0 && peak_x < poly_w) {
+            if (point_in_poly(peak_x + 0.5, mid_y - 0.5, verts)) {
+                ridge.push([peak_x, mid_y - 1]);
+            }
+        }
+    }
+
+    return ridge;
 }
 
 // ---------- Floe helpers ----------
@@ -123,11 +169,25 @@ function floe_contains(f, tx, ty) {
     return point_in_poly(px, py, f.verts);
 }
 
+function floe_is_ridge(f, tx, ty) {
+    if (!f.ridge || f.ridge.length === 0) return false;
+    var px = tx + 0.5 - (f.x + f.x_accum);
+    var py = ty + 0.5 - f.y;
+    var lx = Math.floor(px);
+    var ly = Math.floor(py);
+    for (var i = 0; i < f.ridge.length; i++) {
+        if (f.ridge[i][0] === lx && f.ridge[i][1] === ly) return true;
+    }
+    return false;
+}
+
 function floe_cell_top(f) {
     var bbox = floe_bbox(f);
     for (var ty = bbox.y; ty < bbox.y + bbox.h; ty++) {
         for (var tx = bbox.x; tx < bbox.x + bbox.w; tx++) {
-            if (floe_contains(f, tx, ty)) return { x: tx, y: ty };
+            if (floe_contains(f, tx, ty) && !floe_is_ridge(f, tx, ty)) {
+                return { x: tx, y: ty };
+            }
         }
     }
     return { x: bbox.x, y: bbox.y };
@@ -153,7 +213,7 @@ function make_floe_at_exact_x(y, x_target) {
         var poly_w = Math.ceil(maxx - minx);
         var poly_h = Math.ceil(maxy - miny);
         if (poly_w < 5 || poly_w > 8) continue;
-        if (poly_h < 5 || poly_h > 9) continue; // было 2..3
+        if (poly_h < 5 || poly_h > 9) continue;
 
         var shifted = [];
         for (var i = 0; i < verts.length; i++) {
@@ -165,6 +225,7 @@ function make_floe_at_exact_x(y, x_target) {
             y: y,
             base_y: y,
             verts: shifted,
+            ridge: generate_ridge(shifted, poly_w, poly_h),
             vx: (Math.random() - 0.5) * 2 * MAX_VX,
             x_accum: 0,
             osc_amp: 0.15 + Math.random() * 0.15,
@@ -193,7 +254,6 @@ function spawn_next_row() {
 function init_floes() {
     floes = [];
     next_row_parity = 0;
-    // Ўаг 9 под высоту льдин 5Ц9; нижний р€д полностью влезает в сетку.
     var rows = [11, 2, -7, -16, -25];
     for (var r = 0; r < rows.length; r++) {
         var slots = (next_row_parity == 0) ? EVEN_SLOTS : ODD_SLOTS;
@@ -218,7 +278,6 @@ function remove_old_floes() {
 function init_penguin() {
     var best = null;
     var best_y = -Infinity;
-    // Prefer row near bottom (fully visible)
     for (var i = 0; i < floes.length; i++) {
         var fb = floe_bbox(floes[i]);
         if (fb.y >= 9 && fb.y <= 13 && fb.y > best_y) {
@@ -260,7 +319,7 @@ function try_move(dx, dy) {
         if (!in_bounds(tx, ty)) continue;
         for (var i = 0; i < floes.length; i++) {
             var f = floes[i];
-            if (floe_contains(f, tx, ty)) {
+            if (floe_contains(f, tx, ty) && !floe_is_ridge(f, tx, ty)) {
                 penguin.floe = f;
                 penguin.local_x = tx + 0.5 - f.x;
                 penguin.local_y = ty + 0.5 - f.y;
@@ -330,7 +389,11 @@ function render() {
             for (var tx = fb.x; tx < fb.x + fb.w; tx++) {
                 if (!in_bounds(tx, ty)) continue;
                 if (floe_contains(f, tx, ty)) {
-                    drawText(FLOE_CHAR, FLOE_COLOR, GRID_X + tx, GRID_Y + ty);
+                    if (floe_is_ridge(f, tx, ty)) {
+                        drawText(RIDGE_CHAR, RIDGE_COLOR, GRID_X + tx, GRID_Y + ty);
+                    } else {
+                        drawText(FLOE_CHAR, FLOE_COLOR, GRID_X + tx, GRID_Y + ty);
+                    }
                 }
             }
         }
