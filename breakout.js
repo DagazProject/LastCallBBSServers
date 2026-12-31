@@ -1,7 +1,7 @@
 "use strict";
 /**
  * @file BREAKOUT (for Last Call BBS)
- * @version 1.02
+ * @version 1.03
  *
  * Changes:
  *
@@ -44,6 +44,12 @@
  * v1.02 (2026-12-30)
  * - Initial lives increased to 5.
  * - Powerup L now adds one extra life (no longer enlarges paddle).
+ *
+ * v1.03 (2026-12-31)
+ * - All coordinates passed to drawBox/drawText are integers (emulator compat).
+ * - paddle_speed = 1.0 -> paddle_x stays integer.
+ * - PADDLE_GLIDE_FRAMES = 6 -> several cells per single key press.
+ * - Math.floor on ball/powerup positions at draw time.
  */
 
 const KEY_LEFT  = 19;
@@ -69,16 +75,18 @@ const yoff              = 0;
 const block_life        = 2;
 
 // How many frames the paddle keeps gliding after a key event.
-// This decouples motion from OS key-repeat rate.
-const PADDLE_GLIDE_FRAMES = 4;
+// One tap = paddle_speed * PADDLE_GLIDE_FRAMES cells.
+// Hold = paddle_speed cells per frame (bounded, independent of OS repeat).
+const PADDLE_GLIDE_FRAMES = 6;
 
 // Powerup settings
 const POWERUP_DURATION = 300;
 const POWERUP_SPEED    = 0.25;
 const MAX_BALLS        = 12;
 
+// paddle_speed = 1.0 keeps paddle_x integer (emulator-friendly).
 let puck_speed       = 0.6;
-let paddle_speed     = 0.8;
+let paddle_speed     = 1.0;
 let running          = 1;
 let buffer           = '';
 let lives            = max_lives;
@@ -98,7 +106,7 @@ let balls = [];
 // Falling powerups: { x, y, type }
 let powerups = [];
 
-// Timed effects: S, T, C, F
+// Timed effects
 let active_effects = { L: 0, S: 0, T: 0, C: 0, F: 0 };
 
 function getName() { return 'Breakout'; }
@@ -124,12 +132,12 @@ function onConnect()
 
 function save_data()
 {
-    if (typeof _bbs_save !== 'undefined') // running inside a bbs
+    if (typeof _bbs_save !== 'undefined')
     {
         _bbs_save_type('breakout', 'highscores', highscores);
         _bbs_save();
     }
-    else // we're not running inside a bbs, fall back on our save system
+    else
     {
         saveData(JSON.stringify(highscores));
     }
@@ -137,13 +145,13 @@ function save_data()
 
 function load_savedata()
 {
-    if (typeof _bbs_load !== 'undefined') // running inside a bbs
+    if (typeof _bbs_load !== 'undefined')
     {
         if (!_bbs_load()) return 0;
         highscores = _bbs_load_type('breakout', [], 'highscores');
         return 1;
     }
-    else // we're not running inside a bbs, fall back on our load system
+    else
     {
         let s = loadData();
         if (s != '')
@@ -410,7 +418,9 @@ function draw_powerups()
 {
     for (let i = 0; i < powerups.length; i++)
     {
-        drawText(powerups[i].type, 14, powerups[i].x, powerups[i].y);
+        drawText(powerups[i].type, 14,
+            Math.floor(powerups[i].x),
+            Math.floor(powerups[i].y));
     }
 }
 
@@ -427,10 +437,8 @@ function update_balls()
             continue;
         }
 
-        // Block collisions
         if (active_effects.F > 0)
         {
-            // Piercing ball destroys blocks without bouncing
             is_block_collision(ball, true);
         }
         else
@@ -444,7 +452,6 @@ function update_balls()
             }
         }
 
-        // Paddle collision
         if (is_paddle_collision(ball))
         {
             if (active_effects.T > 0)
@@ -509,7 +516,9 @@ function draw_balls()
 {
     for (let i = 0; i < balls.length; i++)
     {
-        drawText('☻', 16, balls[i].x, balls[i].y);
+        drawText('☻', 16,
+            Math.floor(balls[i].x),
+            Math.floor(balls[i].y));
     }
 }
 
@@ -541,7 +550,7 @@ function onUpdate()
             let index = y * board_width + x;
             let block = parseInt(blocks[index]);
 
-            let block_temperature = parseInt(12 / ((block) + 1));
+            let block_temperature = Math.floor(12 / ((block) + 1));
 
             drawBox((12 - block_temperature),
                 xoff + x * block_width, yoff + y * block_height,
@@ -663,7 +672,7 @@ function is_paddle_collision(ball)
 function draw_paddle()
 {
     drawBox(10,
-        window_width / 2 - paddle_width / 2 + paddle_x,
+        Math.floor(window_width / 2 - paddle_width / 2 + paddle_x),
         window_bottom - paddle_height,
         paddle_width, paddle_height);
 }
@@ -714,7 +723,7 @@ function onInput(key)
     {
         if (enter_score)
         {
-            if (key == 8) // backspace
+            if (key == 8)
             {
                 buffer = buffer.substring(0, buffer.length - 1);
             }
