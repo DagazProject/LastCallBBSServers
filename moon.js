@@ -8,12 +8,12 @@ var KEY_ENTER = 10;
 var G            = 1.62;    // Moon gravity, m/s^2
 var DRY_MASS     = 1200;    // kg
 var T_MAX        = 15000;   // N
-var FUEL_RATE    = 15;      // kg/s
-var DT           = 0.1;     // s per frame
+var FUEL_RATE    = 10;      // kg/s
+var DT           = 0.5;     // s per frame
 var TARGET_V     = -10;     // target touchdown velocity (m/s)
 
 // Layout (54 x 20)
-var H_MAX        = 5000;    // m, full scale
+var H_MAX        = 3000;    // m, full scale
 var H_ZOOM       = 300;     // m, zoom scale threshold
 var GROUND_Y     = 18;
 var PLAY_X       = 6;
