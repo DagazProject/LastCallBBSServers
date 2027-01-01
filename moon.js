@@ -8,12 +8,12 @@ var KEY_ENTER = 10;
 var G            = 1.62;    // Moon gravity, m/s^2
 var DRY_MASS     = 1200;    // kg
 var T_MAX        = 15000;   // N
-var FUEL_RATE    = 20;      // kg/s
+var FUEL_RATE    = 15;      // kg/s
 var DT           = 0.1;     // s per frame
 var TARGET_V     = -10;     // target touchdown velocity (m/s)
 
 // Layout (54 x 20)
-var H_MAX        = 3000;    // m, full scale
+var H_MAX        = 5000;    // m, full scale
 var H_ZOOM       = 300;     // m, zoom scale threshold
 var GROUND_Y     = 18;
 var PLAY_X       = 6;
@@ -72,7 +72,7 @@ function compute_fuel_for_altitude(alt) {
 // ==================== Init ====================
 
 function init_game() {
-    h = 3000 + Math.random() * 2000;   // 3..5 km
+    h = 1000 + Math.random() * 1000;
     initial_fuel = compute_fuel_for_altitude(h);
     fuel = initial_fuel;
     mass = DRY_MASS + fuel;
