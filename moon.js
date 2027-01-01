@@ -73,7 +73,7 @@ function compute_fuel_for_altitude(alt) {
 
 function init_game() {
     h = 1000 + Math.random() * 1000;
-    initial_fuel = compute_fuel_for_altitude(h);
+    initial_fuel = compute_fuel_for_altitude(h) * 2;
     fuel = initial_fuel;
     mass = DRY_MASS + fuel;
     vy = 0;
