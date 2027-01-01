@@ -4,8 +4,8 @@
 var VIEW_W = 22, VIEW_H = 14;
 var VIEW_CX = 11, VIEW_CY = 7;
 var SIDE_X = 24;
-var VIEW_RANGE = 120;       // world units visible from center to edge
-var WORLD_SIZE = 600;       // torus period (4D torus = 3-torus in 3D)
+var VIEW_RANGE = 120;
+var WORLD_SIZE = 600;
 var WORLD_HALF = 300;
 
 var STATE_BRIEFING = 0;
@@ -19,6 +19,13 @@ var STATE_RESULT = 6;
 var K_ESC = 27;
 var K_UP = 17, K_DOWN = 18, K_LEFT = 19, K_RIGHT = 20;
 var K_SPACE = 32, K_ENTER = 10, K_TAB = 9;
+
+// Weapon indices
+var W_LASER = 0;
+var W_CANNON = 1;
+var W_BLADE = 2;
+var W_MISSILE = 3;
+var WEAPON_NAMES = ['LASER', 'CANNON', 'BLADE', 'MISSILE'];
 
 // ==================== State ====================
 var state = STATE_BRIEFING;
@@ -65,10 +72,11 @@ var ammo_shells = 20, ammo_rockets = 5;
 var enemies = [];
 var missiles = [];
 var current_target = -1;
+var selected_weapon = W_LASER;
 var cursor = 0;
 var result_message = '';
 var missile_lock = 0;
-var MISSILE_LOCK_TIME = 60;  // ~1 sec
+var MISSILE_LOCK_TIME = 90;  // 3 seconds at 30 fps
 
 function getName() { return 'Rangers'; }
 function rep(s, n) { var r = ''; for (var i = 0; i < n; i++) r += s; return r; }
@@ -98,6 +106,43 @@ function cannon_dmg() { return w_cannon_count * cannon_dmg_per; }
 function blade_dmg() { return w_blade_count * blade_dmg_per; }
 function missile_dmg() { return w_missile_count * missile_dmg_per; }
 
+function weapon_installed(w) {
+    if (w == W_LASER)   return w_laser_count > 0;
+    if (w == W_CANNON)  return w_cannon_count > 0;
+    if (w == W_BLADE)   return w_blade_count > 0;
+    if (w == W_MISSILE) return w_missile_count > 0 && ammo_rockets > 0;
+    return false;
+}
+
+function cycle_weapon() {
+    for (var step = 1; step <= 4; step++) {
+        var nw = (selected_weapon + step) % 4;
+        if (weapon_installed(nw)) {
+            selected_weapon = nw;
+            action_msg = 'WEAPON: ' + WEAPON_NAMES[nw];
+            return;
+        }
+    }
+}
+
+// Diamond (Manhattan) area test around screen center
+function point_in_reticle(px, py, cx, cy, radius) {
+    return (Math.abs(px - cx) + Math.abs(py - cy)) <= radius;
+}
+
+// Reticle radius per selected weapon (fixed at screen center)
+function current_reticle_radius() {
+    if (selected_weapon == W_LASER && w_laser_count > 0) return 2;
+    if (selected_weapon == W_CANNON && w_cannon_count > 0) return 2;
+    if (selected_weapon == W_BLADE && w_blade_count > 0) return 3;
+    return 0;
+}
+
+function current_reticle_color() {
+    if (selected_weapon == W_BLADE) return 10;
+    return 11;
+}
+
 // ==================== Lifecycle ====================
 
 function onConnect() {
@@ -109,6 +154,7 @@ function onConnect() {
     ammo_shells = 20; ammo_rockets = 5;
     cursor = 0; laser_heat = 0; blade_heat = 0;
     enemies = []; missiles = []; current_target = -1;
+    selected_weapon = W_LASER;
     afterburner_frames = 0; afterburner_cooldown = 0;
     fire_cooldown = 0; fire_flash = 0; action_msg = '';
     missile_lock = 0;
@@ -117,10 +163,10 @@ function onConnect() {
 function make_enemy(kind, x, y, z) {
     var e = {
         kind: kind, x: wrap_coord(x), y: wrap_coord(y), z: wrap_coord(z),
-        vx: (Math.random() - 0.5) * 1.0,
-        vy: (Math.random() - 0.5) * 1.0,
-        vz: (Math.random() - 0.5) * 1.0,
-        ai_timer: 60 + Math.floor(Math.random() * 120)
+        vx: (Math.random() - 0.5) * 0.8,
+        vy: (Math.random() - 0.5) * 0.8,
+        vz: (Math.random() - 0.5) * 0.8,
+        ai_timer: 60 + Math.floor(Math.random() * 90)
     };
     if (kind == 0) {
         e.name = 'Warrior Maraboraga';
@@ -144,19 +190,27 @@ function start_combat() {
     missile_lock = 0;
     var kinds = [0, 1, 2];
     ship_x = WORLD_HALF; ship_y = WORLD_HALF; ship_z = WORLD_HALF;
+
     for (var i = 0; i < 3; i++) {
-        var angle = Math.random() * Math.PI * 2;
-        var dist = 120 + Math.random() * 160;
+        var angle = (i * (Math.PI * 2 / 3)) + (Math.random() - 0.5) * 0.6;
+        var dist = 35 + Math.random() * 50;
         var ex = ship_x + Math.cos(angle) * dist;
         var ey = ship_y + Math.sin(angle) * dist;
-        var ez = ship_z + (Math.random() - 0.5) * 150;
+        var ez = ship_z + (Math.random() - 0.5) * 40;
         enemies.push(make_enemy(kinds[i], ex, ey, ez));
     }
+
     ship_vx = 0; ship_vy = 0;
     ship_max_speed = 2.5;
     afterburner_frames = 0; afterburner_cooldown = 0;
     fire_cooldown = 0; fire_flash = 0; action_msg = '';
     current_target = 0;
+
+    selected_weapon = W_LASER;
+    for (var w = 0; w < 4; w++) {
+        if (weapon_installed(w)) { selected_weapon = w; break; }
+    }
+
     laser_heat = 0; blade_heat = 0;
     frame = 0;
     state = STATE_COMBAT;
@@ -169,6 +223,20 @@ function end_combat(win) {
         credits += 500;
     } else {
         result_message = 'DEFEAT';
+    }
+}
+
+function switch_target(delta) {
+    if (enemies.length == 0) return;
+    var start = (current_target < 0) ? 0 : current_target;
+    for (var step = 1; step <= enemies.length; step++) {
+        var next = (start + delta * step + enemies.length * 2) % enemies.length;
+        if (enemies[next].hp > 0) {
+            current_target = next;
+            missile_lock = 0;
+            action_msg = 'TARGET: ' + enemies[next].name;
+            return;
+        }
     }
 }
 
@@ -193,38 +261,41 @@ function update_combat() {
     ship_x = wrap_coord(ship_x + ship_vx);
     ship_y = wrap_coord(ship_y + ship_vy);
 
-    // Decay velocity gently
     ship_vx *= 0.97;
     ship_vy *= 0.97;
     if (Math.abs(ship_vx) < 0.02) ship_vx = 0;
     if (Math.abs(ship_vy) < 0.02) ship_vy = 0;
 
-    // Cool
     if (laser_heat > 0 && frame % 2 == 0) laser_heat--;
     if (blade_heat > 0 && frame % 2 == 0) blade_heat--;
 
-    // Enemies
     for (var i = 0; i < enemies.length; i++) {
         var e = enemies[i];
         if (e.hp <= 0) continue;
 
         e.ai_timer--;
         if (e.ai_timer <= 0) {
-            e.vx = (Math.random() - 0.5) * 1.0;
-            e.vy = (Math.random() - 0.5) * 1.0;
-            e.vz = (Math.random() - 0.5) * 1.0;
-            // Mild approach bias when far
+            e.vx = (Math.random() - 0.5) * 0.8;
+            e.vy = (Math.random() - 0.5) * 0.8;
+            e.vz = (Math.random() - 0.5) * 0.8;
+
             var ddx = torus_delta(ship_x, e.x);
             var ddy = torus_delta(ship_y, e.y);
             var ddz = torus_delta(ship_z, e.z);
             var dd = Math.sqrt(ddx * ddx + ddy * ddy + ddz * ddz);
-            if (dd > 150) {
-                e.vx += (ddx / dd) * 0.2;
-                e.vy += (ddy / dd) * 0.2;
-                e.vz += (ddz / dd) * 0.2;
+
+            if (dd > 60) {
+                e.vx += (ddx / dd) * 0.6;
+                e.vy += (ddy / dd) * 0.6;
+                e.vz += (ddz / dd) * 0.6;
+            } else if (dd < 20) {
+                e.vx -= (ddx / dd) * 0.35;
+                e.vy -= (ddy / dd) * 0.35;
+                e.vz -= (ddz / dd) * 0.35;
             }
-            e.ai_timer = 60 + Math.floor(Math.random() * 120);
+            e.ai_timer = 60 + Math.floor(Math.random() * 90);
         }
+
         e.x = wrap_coord(e.x + e.vx);
         e.y = wrap_coord(e.y + e.vy);
         e.z = wrap_coord(e.z + e.vz);
@@ -240,17 +311,19 @@ function update_combat() {
         }
     }
 
-    // Missile lock timer
+    // Missile lock timer: 3 seconds while current target is on screen
     if (current_target >= 0 && current_target < enemies.length &&
         enemies[current_target].hp > 0) {
         var te = enemies[current_target];
         var trx = torus_delta(te.x, ship_x);
         var try_ = torus_delta(te.y, ship_y);
-        var tsx = 11 + (trx / VIEW_RANGE) * 10;
-        var tsy = 7 - (try_ / VIEW_RANGE) * 6;
-        if (tsx >= 1 && tsx <= 20 && tsy >= 1 && tsy <= 12) {
-            missile_lock++;
-        } else {
+        var tsx = Math.round(11 + (trx / VIEW_RANGE) * 10);
+        var tsy = Math.round(7 - (try_ / VIEW_RANGE) * 6);
+        var on_screen = (tsx >= 1 && tsx <= 20 && tsy >= 1 && tsy <= 12);
+
+        if (on_screen && w_missile_count > 0 && ammo_rockets > 0) {
+            if (missile_lock < MISSILE_LOCK_TIME) missile_lock++;
+        } else if (!on_screen) {
             missile_lock = 0;
         }
     } else {
@@ -259,7 +332,6 @@ function update_combat() {
 
     update_missiles();
 
-    // Fix target
     if (current_target >= 0 && current_target < enemies.length &&
         enemies[current_target].hp <= 0) {
         current_target = -1;
@@ -269,7 +341,6 @@ function update_combat() {
         }
     }
 
-    // Win/lose
     var alive = 0;
     for (var i = 0; i < enemies.length; i++) if (enemies[i].hp > 0) alive++;
     if (alive == 0) { end_combat(true); return; }
@@ -324,14 +395,48 @@ function render_briefing() {
 
 function render_shop() {
     drawText('ARMORY', 15, 24, 0);
-    drawText('Hull: ' + hull + '  Free: ' + free_space(), 14, 2, 2);
-    drawText('Lasers: ' + w_laser_count + '  Dmg: ' + laser_dmg(), 14, 2, 3);
-    drawText('Cannons: ' + w_cannon_count + '  Dmg: ' + cannon_dmg() +
-             '  Shells: ' + ammo_shells, 14, 2, 4);
-    drawText('Blades: ' + w_blade_count + '  Dmg: ' + blade_dmg(), 14, 2, 5);
-    drawText('Missiles: ' + w_missile_count + '  Dmg: ' + missile_dmg() +
-             '  Rockets: ' + ammo_rockets, 14, 2, 6);
-    drawText('Credits: ' + credits, 14, 2, 7);
+
+    // --- Summary table: labels at fixed x, numbers left-aligned at fixed x ---
+    drawText('Hull:',     14, 2,  2);
+    drawText('' + hull,   14, 14, 2);
+
+    drawText('Lasers:',   14, 2,  3);
+    drawText('' + w_laser_count, 14, 14, 3);
+
+    drawText('Cannons:',  14, 2,  4);
+    drawText('' + w_cannon_count, 14, 14, 4);
+
+    drawText('Blades:',   14, 2,  5);
+    drawText('' + w_blade_count, 14, 14, 5);
+
+    drawText('Missiles:', 14, 2,  6);
+    drawText('' + w_missile_count, 14, 14, 6);
+
+    drawText('Credits:',  14, 2,  7);
+    drawText('' + credits, 14, 14, 7);
+
+    // Second column
+    drawText('Free:',     14, 22, 2);
+    drawText('' + free_space(), 14, 31, 2);
+
+    drawText('Dmg:',      14, 22, 3);
+    drawText('' + laser_dmg(), 14, 31, 3);
+
+    drawText('Dmg:',      14, 22, 4);
+    drawText('' + cannon_dmg(), 14, 31, 4);
+
+    drawText('Dmg:',      14, 22, 5);
+    drawText('' + blade_dmg(), 14, 31, 5);
+
+    drawText('Dmg:',      14, 22, 6);
+    drawText('' + missile_dmg(), 14, 31, 6);
+
+    // Third column
+    drawText('Shells:',   14, 37, 4);
+    drawText('' + ammo_shells, 14, 47, 4);
+
+    drawText('Rockets:',  14, 37, 6);
+    drawText('' + ammo_rockets, 14, 47, 6);
 
     if (state == STATE_SHOP) {
         var items = ['Install weapons', 'Buy ammo', 'Sell weapons', 'To battle!'];
@@ -343,23 +448,71 @@ function render_shop() {
         drawText('Up/Down: select  Enter: open', 8, 2, 16);
     } else if (state == STATE_SHOP_INSTALL) {
         drawText('Install weapons:', 14, 2, 10);
-        drawText('1) Laser   (20 cr) 1 slot +' + laser_dmg_per + ' dmg', 14, 2, 11);
-        drawText('2) Cannon  (20 cr) 2 slot +' + cannon_dmg_per + ' dmg', 14, 2, 12);
-        drawText('3) Blade   (60 cr) 2 slot +' + blade_dmg_per + ' dmg', 14, 2, 13);
-        drawText('4) Missile (60 cr) 3 slot +' + missile_dmg_per + ' dmg', 14, 2, 14);
+
+        drawText('1) Laser',   14, 2,  11);
+        drawText('(20 cr)',    14, 15, 11);
+        drawText('1 slot',     14, 25, 11);
+        drawText('+' + laser_dmg_per + ' dmg', 14, 34, 11);
+
+        drawText('2) Cannon',  14, 2,  12);
+        drawText('(20 cr)',    14, 15, 12);
+        drawText('2 slot',     14, 25, 12);
+        drawText('+' + cannon_dmg_per + ' dmg', 14, 34, 12);
+
+        drawText('3) Blade',   14, 2,  13);
+        drawText('(60 cr)',    14, 15, 13);
+        drawText('2 slot',     14, 25, 13);
+        drawText('+' + blade_dmg_per + ' dmg', 14, 34, 13);
+
+        drawText('4) Missile', 14, 2,  14);
+        drawText('(60 cr)',    14, 15, 14);
+        drawText('3 slot',     14, 25, 14);
+        drawText('+' + missile_dmg_per + ' dmg', 14, 34, 14);
+
         drawText('1-4: buy   Esc: back', 8, 2, 16);
     } else if (state == STATE_SHOP_AMMO) {
         drawText('Buy ammo:', 14, 2, 10);
-        drawText('1) +10 Shells (10 cr)', 14, 2, 11);
-        drawText('2) +1 Rocket  (20 cr)', 14, 2, 12);
+
+        drawText('1) +10 Shells', 14, 2,  11);
+        drawText('(10 cr)',       14, 22, 11);
+
+        drawText('2) +1 Rocket',  14, 2,  12);
+        drawText('(20 cr)',       14, 22, 12);
+
         drawText('1-2: buy   Esc: back', 8, 2, 16);
     } else if (state == STATE_SHOP_REMOVE) {
         drawText('Sell weapons:', 14, 2, 10);
-        drawText('1) Sell Laser   (+8 cr)', 14, 2, 11);
-        drawText('2) Sell Cannon  (+8 cr)', 14, 2, 12);
-        drawText('3) Sell Blade   (+24 cr)', 14, 2, 13);
-        drawText('4) Sell Missile (+24 cr)', 14, 2, 14);
+
+        drawText('1) Sell Laser',   14, 2,  11);
+        drawText('(+8 cr)',         14, 22, 11);
+
+        drawText('2) Sell Cannon',  14, 2,  12);
+        drawText('(+8 cr)',         14, 22, 12);
+
+        drawText('3) Sell Blade',   14, 2,  13);
+        drawText('(+24 cr)',        14, 22, 13);
+
+        drawText('4) Sell Missile', 14, 2,  14);
+        drawText('(+24 cr)',        14, 22, 14);
+
         drawText('1-4: sell  Esc: back', 8, 2, 16);
+    }
+}
+
+function safe_draw(ch, color, x, y) {
+    if (x >= 1 && x <= 20 && y >= 1 && y <= 12) {
+        drawText(ch, color, x, y);
+    }
+}
+
+// Draw ONLY the outer diamond contour (interior remains empty)
+function draw_diamond_contour(cx, cy, r, color) {
+    for (var dx = -r; dx <= r; dx++) {
+        var dy = r - Math.abs(dx);
+        safe_draw('-', color, cx + dx, cy + dy);
+        if (dy != 0) {
+            safe_draw('-', color, cx + dx, cy - dy);
+        }
     }
 }
 
@@ -371,48 +524,46 @@ function render_combat() {
         drawText('|', 8, 21, y);
     }
 
-    // Pass 1: reticles and lead markers for current target
-    if (current_target >= 0 && current_target < enemies.length &&
-        enemies[current_target].hp > 0) {
+    var has_target = (current_target >= 0 && current_target < enemies.length &&
+                      enemies[current_target].hp > 0);
+    var tsx = 11, tsy = 7;
+    var target_on_screen = false;
+
+    if (has_target) {
         var te = enemies[current_target];
         var trx = torus_delta(te.x, ship_x);
         var try_ = torus_delta(te.y, ship_y);
-        var trz = torus_delta(te.z, ship_z);
-        var tdist = Math.sqrt(trx * trx + try_ * try_ + trz * trz);
-        var tsx = Math.round(11 + (trx / VIEW_RANGE) * 10);
-        var tsy = Math.round(7 - (try_ / VIEW_RANGE) * 6);
-        var on_screen = (tsx >= 1 && tsx <= 20 && tsy >= 1 && tsy <= 12);
+        tsx = Math.round(11 + (trx / VIEW_RANGE) * 10);
+        tsy = Math.round(7 - (try_ / VIEW_RANGE) * 6);
+        target_on_screen = (tsx >= 1 && tsx <= 20 && tsy >= 1 && tsy <= 12);
+    }
 
-        if (on_screen) {
-            // Laser reticle: cross pattern of '-' at distance 2
-            if (w_laser_count > 0) {
-                if (tsy >= 3) drawText('-', 11, tsx, tsy - 2);
-                if (tsy <= 10) drawText('-', 11, tsx, tsy + 2);
-                if (tsx >= 3) drawText('-', 11, tsx - 2, tsy);
-                if (tsx <= 18) drawText('-', 11, tsx + 2, tsy);
-            }
-            // Missile lock indicator: '+' at distance 1, magenta
-            if (w_missile_count > 0 && missile_lock >= MISSILE_LOCK_TIME) {
-                if (tsy >= 2) drawText('+', 13, tsx, tsy - 1);
-                if (tsy <= 11) drawText('+', 13, tsx, tsy + 1);
-                if (tsx >= 2) drawText('+', 13, tsx - 1, tsy);
-                if (tsx <= 19) drawText('+', 13, tsx + 1, tsy);
-            }
-            // Kinetic lead marker: 'x' at predicted position
-            if (w_cannon_count > 0) {
-                var lead_t = tdist / 5;
-                var lx = trx + te.vx * lead_t;
-                var ly = try_ + te.vy * lead_t;
-                var lsx = Math.round(11 + (lx / VIEW_RANGE) * 10);
-                var lsy = Math.round(7 - (ly / VIEW_RANGE) * 6);
-                if (lsx >= 1 && lsx <= 20 && lsy >= 1 && lsy <= 12) {
-                    drawText('x', 14, lsx, lsy);
-                }
-            }
+    // --- Pass 1: Missiles (dots) ---
+    for (var i = 0; i < missiles.length; i++) {
+        var m = missiles[i];
+        var mrx = torus_delta(m.x, ship_x);
+        var mry = torus_delta(m.y, ship_y);
+        var msx = Math.round(11 + (mrx / VIEW_RANGE) * 10);
+        var msy = Math.round(7 - (mry / VIEW_RANGE) * 6);
+        if (msx >= 1 && msx <= 20 && msy >= 1 && msy <= 12) {
+            drawText('.', 10, msx, msy);
         }
     }
 
-    // Pass 2: enemies and border markers
+    // --- Pass 2: Fixed reticle at screen center (only selected weapon's contour) ---
+    var rr = current_reticle_radius();
+    if (rr > 0) {
+        draw_diamond_contour(VIEW_CX, VIEW_CY, rr, current_reticle_color());
+    }
+
+    // --- Pass 3: Missile lock indicator around target (- o -) ---
+    if (w_missile_count > 0 && ammo_rockets > 0 &&
+        missile_lock >= MISSILE_LOCK_TIME && target_on_screen) {
+        safe_draw('-', 13, tsx - 2, tsy);
+        safe_draw('-', 13, tsx + 2, tsy);
+    }
+
+    // --- Pass 4: Enemies + target '>' marker + lead markers ---
     for (var i = 0; i < enemies.length; i++) {
         var e = enemies[i];
         if (e.hp <= 0) continue;
@@ -426,7 +577,6 @@ function render_combat() {
         var sy = Math.round(7 - (ry / VIEW_RANGE) * 6);
 
         if (sx < 1 || sx > 20 || sy < 1 || sy > 12) {
-            // Off-screen: marker on border in shortest-path direction
             var bx = sx, by = sy;
             if (bx < 1) bx = 1;
             if (bx > 20) bx = 20;
@@ -438,37 +588,49 @@ function render_combat() {
             var color = 12;
             if (dist < blade_range) { ch = 'O'; color = 10; }
             else if (dist > VIEW_RANGE * 0.6) { ch = '.'; color = 8; }
-            if (current_target == i && w_missile_count > 0 &&
-                missile_lock >= MISSILE_LOCK_TIME) {
-                color = 13;
-            }
-            drawText(ch, color, sx, sy);
-        }
-    }
 
-    // Pass 3: missiles (dots)
-    for (var i = 0; i < missiles.length; i++) {
-        var m = missiles[i];
-        var mrx = torus_delta(m.x, ship_x);
-        var mry = torus_delta(m.y, ship_y);
-        var msx = Math.round(11 + (mrx / VIEW_RANGE) * 10);
-        var msy = Math.round(7 - (mry / VIEW_RANGE) * 6);
-        if (msx >= 1 && msx <= 20 && msy >= 1 && msy <= 12) {
-            drawText('.', 10, msx, msy);
+            if (current_target == i) {
+                color = 15;
+                safe_draw('>', 15, sx - 1, sy);
+            }
+
+            drawText(ch, color, sx, sy);
+
+            // Lead marker 'x' for kinetic weapons
+            if ((w_cannon_count > 0 || w_blade_count > 0) && dist < missile_range) {
+                var lead_t = dist / 3.0;
+                var lx = rx + e.vx * lead_t;
+                var ly = ry + e.vy * lead_t;
+                var lsx = Math.round(11 + (lx / VIEW_RANGE) * 10);
+                var lsy = Math.round(7 - (ly / VIEW_RANGE) * 6);
+                if (lsx >= 1 && lsx <= 20 && lsy >= 1 && lsy <= 12) {
+                    var x_col = 14;
+                    if (selected_weapon == W_CANNON && w_cannon_count > 0 &&
+                        point_in_reticle(lsx, lsy, VIEW_CX, VIEW_CY, 2)) {
+                        x_col = 10;
+                    } else if (selected_weapon == W_BLADE && w_blade_count > 0 &&
+                               point_in_reticle(lsx, lsy, VIEW_CX, VIEW_CY, 3)) {
+                        x_col = 10;
+                    } else if (selected_weapon == W_LASER && w_laser_count > 0 &&
+                               point_in_reticle(lsx, lsy, VIEW_CX, VIEW_CY, 2)) {
+                        x_col = 10;
+                    }
+                    drawText('x', x_col, lsx, lsy);
+                }
+            }
         }
     }
 
     // Ship
     drawText(fire_flash > 0 ? '*' : '@', fire_flash > 0 ? 12 : 10, VIEW_CX, VIEW_CY);
 
-    // Sidebar
+    // --- Sidebar ---
     for (var i = 0; i < enemies.length; i++) {
         var e = enemies[i];
         if (e.hp <= 0) continue;
-        var pre = (current_target == i) ? '>' : ' ';
-        var suf = (current_target == i) ? '<' : ' ';
-        drawText(pre + ' ' + e.name + ': ' + e.hp + ' ' +
-                 e.dmg_close + '/' + e.dmg_far + ' ' + suf,
+        var marker = (current_target == i) ? '>' : ' ';
+        drawText(marker + ' ' + e.name + ': ' + e.hp + ' ' +
+                 e.dmg_close + '/' + e.dmg_far,
                  current_target == i ? 15 : 14, SIDE_X, i);
     }
 
@@ -477,16 +639,30 @@ function render_combat() {
     drawText('L:' + w_laser_count + ' C:' + w_cannon_count +
              ' B:' + w_blade_count + ' M:' + w_missile_count, 14, SIDE_X, 6);
     drawText('Shells: ' + ammo_shells + '  Rockets: ' + ammo_rockets, 14, SIDE_X, 7);
-    drawText('Laser heat: ' + laser_heat + '/' + LASER_HEAT_MAX, 14, SIDE_X, 8);
-    drawText('Blade heat: ' + blade_heat + '/' + BLADE_HEAT_MAX, 14, SIDE_X, 9);
+    drawText('Heat L:' + laser_heat + '/' + LASER_HEAT_MAX +
+             ' B:' + blade_heat + '/' + BLADE_HEAT_MAX, 14, SIDE_X, 8);
     drawText('Speed: ' + Math.round(Math.sqrt(ship_vx * ship_vx + ship_vy * ship_vy) * 10) / 10 +
-             '  Max: ' + effective_max_speed(), 14, SIDE_X, 10);
-    var lock_str = (missile_lock >= MISSILE_LOCK_TIME) ? 'READY' :
-                   (missile_lock > 0 ? Math.floor(missile_lock * 100 / MISSILE_LOCK_TIME) + '%' : '-');
-    drawText('Missile lock: ' + lock_str, 14, SIDE_X, 11);
+             '  Max: ' + effective_max_speed(), 14, SIDE_X, 9);
+
+    var wname = WEAPON_NAMES[selected_weapon];
+    drawText('Weapon: [' + wname + '] (Tab)', 15, SIDE_X, 10);
+
+    var lock_str;
+    if (w_missile_count <= 0 || ammo_rockets <= 0) {
+        lock_str = 'NO MISSILES';
+    } else if (missile_lock >= MISSILE_LOCK_TIME) {
+        lock_str = 'READY (L/Space)';
+    } else if (missile_lock > 0) {
+        lock_str = 'LOCKING ' + Math.floor(missile_lock * 100 / MISSILE_LOCK_TIME) + '%';
+    } else {
+        lock_str = 'LOCKING 0%';
+    }
+    drawText('Missile: ' + lock_str, 13, SIDE_X, 11);
+
     drawText('Arrows: move  X/Z: speed', 8, SIDE_X, 13);
     drawText('Space: fire  L: missile', 8, SIDE_X, 14);
-    drawText('Tab/E: target  F: boost', 8, SIDE_X, 15);
+    drawText('PgUp/PgDn: target Tab: wpn', 8, SIDE_X, 15);
+    drawText('F: boost', 8, SIDE_X, 16);
 
     if (action_msg != '' && frame % 60 < 30) {
         drawText(action_msg, 12, SIDE_X, 17);
@@ -579,7 +755,7 @@ function onInput(key) {
         }
 
         if (key == K_SPACE && fire_cooldown <= 0) {
-            fire_weapons();
+            fire_selected_weapon();
             fire_cooldown = 6;
             fire_flash = 2;
         }
@@ -588,70 +764,136 @@ function onInput(key) {
             fire_missile();
         }
 
-        if (key == K_TAB || key == 69 || key == 101 || key == 81 || key == 113) {
-            var next = current_target;
-            if (next < 0) next = 0;
-            for (var tries = 0; tries < enemies.length; tries++) {
-                next = (next + 1) % enemies.length;
-                if (enemies[next].hp > 0) {
-                    current_target = next;
-                    missile_lock = 0;
-                    break;
-                }
-            }
+        // PgUp / PgDown for target switching
+        if (key == 33 || key == 36 || key == 91 || key == 44 || key == 81 || key == 87) {
+            switch_target(-1);
+        } else if (key == 34 || key == 93 || key == 46 || key == 82 || key == 83) {
+            switch_target(1);
+        }
+
+        // Tab for weapon switching
+        if (key == K_TAB) {
+            cycle_weapon();
         }
         return;
     }
 }
 
-function fire_weapons() {
-    if (current_target < 0 || current_target >= enemies.length ||
-        enemies[current_target].hp <= 0) {
-        current_target = -1;
-        for (var i = 0; i < enemies.length; i++) {
-            if (enemies[i].hp > 0) { current_target = i; break; }
-        }
-    }
-    if (current_target < 0) return;
-    var e = enemies[current_target];
-    var rx = torus_delta(e.x, ship_x);
-    var ry = torus_delta(e.y, ship_y);
-    var rz = torus_delta(e.z, ship_z);
-    var dist = Math.sqrt(rx * rx + ry * ry + rz * rz);
+// ==================== Firing ====================
 
-    if (w_laser_count > 0 && laser_heat < LASER_HEAT_MAX) {
+function fire_selected_weapon() {
+    if (!weapon_installed(selected_weapon)) {
+        action_msg = 'NO WEAPON';
+        return;
+    }
+
+    if (selected_weapon == W_MISSILE) {
+        fire_missile();
+        return;
+    }
+
+    var hit_any = false;
+
+    if (selected_weapon == W_LASER) {
+        if (laser_heat >= LASER_HEAT_MAX) {
+            action_msg = 'LASER OVERHEAT';
+            return;
+        }
         laser_heat = Math.min(LASER_HEAT_MAX, laser_heat + 2);
-        if (dist < laser_range) {
-            e.hp -= laser_dmg();
-            action_msg = 'LASER HIT';
+
+        // Laser: no lead, hit if enemy screen pos is within fixed reticle (r=2)
+        for (var i = 0; i < enemies.length; i++) {
+            var e = enemies[i];
+            if (e.hp <= 0) continue;
+            var rx = torus_delta(e.x, ship_x);
+            var ry = torus_delta(e.y, ship_y);
+            var rz = torus_delta(e.z, ship_z);
+            var dist = Math.sqrt(rx * rx + ry * ry + rz * rz);
+            if (dist >= laser_range) continue;
+
+            var sx = Math.round(11 + (rx / VIEW_RANGE) * 10);
+            var sy = Math.round(7 - (ry / VIEW_RANGE) * 6);
+            if (sx < 1 || sx > 20 || sy < 1 || sy > 12) continue;
+
+            if (point_in_reticle(sx, sy, VIEW_CX, VIEW_CY, 2)) {
+                e.hp -= laser_dmg();
+                hit_any = true;
+            }
         }
+        if (hit_any) action_msg = 'LASER HIT';
+        else action_msg = 'LASER MISS';
     }
-    if (w_cannon_count > 0 && ammo_shells > 0) {
+    else if (selected_weapon == W_CANNON) {
+        if (ammo_shells <= 0) {
+            action_msg = 'NO SHELLS';
+            return;
+        }
         ammo_shells--;
-        // Kinetic: lead the target (projectile speed ~5 units/frame)
-        var lead_t = dist / 5;
-        var lx = rx + e.vx * lead_t;
-        var ly = ry + e.vy * lead_t;
-        var lz = rz + e.vz * lead_t;
-        var lead_dist = Math.sqrt(lx * lx + ly * ly + lz * lz);
-        if (lead_dist < cannon_range && Math.random() < 0.7) {
-            e.hp -= cannon_dmg();
-            action_msg = 'CANNON HIT';
+
+        // Kinetic: hit if lead marker 'x' is within fixed reticle (r=2)
+        for (var i = 0; i < enemies.length; i++) {
+            var e = enemies[i];
+            if (e.hp <= 0) continue;
+            var rx = torus_delta(e.x, ship_x);
+            var ry = torus_delta(e.y, ship_y);
+            var rz = torus_delta(e.z, ship_z);
+            var dist = Math.sqrt(rx * rx + ry * ry + rz * rz);
+            if (dist >= cannon_range) continue;
+
+            var lead_t = dist / 3.0;
+            var lx = rx + e.vx * lead_t;
+            var ly = ry + e.vy * lead_t;
+            var lsx = Math.round(11 + (lx / VIEW_RANGE) * 10);
+            var lsy = Math.round(7 - (ly / VIEW_RANGE) * 6);
+
+            if (point_in_reticle(lsx, lsy, VIEW_CX, VIEW_CY, 2) && Math.random() < 0.7) {
+                e.hp -= cannon_dmg();
+                hit_any = true;
+            }
         }
+        if (hit_any) action_msg = 'CANNON HIT';
+        else action_msg = 'CANNON MISS';
     }
-    if (w_blade_count > 0 && blade_heat < BLADE_HEAT_MAX) {
-        blade_heat = BLADE_HEAT_MAX;
-        if (dist < blade_range) {
-            e.hp -= blade_dmg();
-            action_msg = 'BLADE HIT';
+    else if (selected_weapon == W_BLADE) {
+        if (blade_heat >= BLADE_HEAT_MAX) {
+            action_msg = 'BLADE OVERHEAT';
+            return;
         }
+        blade_heat = BLADE_HEAT_MAX;
+
+        // Blade: kinetic with lead, larger fixed reticle (r=3), close range
+        for (var i = 0; i < enemies.length; i++) {
+            var e = enemies[i];
+            if (e.hp <= 0) continue;
+            var rx = torus_delta(e.x, ship_x);
+            var ry = torus_delta(e.y, ship_y);
+            var rz = torus_delta(e.z, ship_z);
+            var dist = Math.sqrt(rx * rx + ry * ry + rz * rz);
+            if (dist >= blade_range) continue;
+
+            var lead_t = dist / 3.0;
+            var lx = rx + e.vx * lead_t;
+            var ly = ry + e.vy * lead_t;
+            var lsx = Math.round(11 + (lx / VIEW_RANGE) * 10);
+            var lsy = Math.round(7 - (ly / VIEW_RANGE) * 6);
+
+            if (point_in_reticle(lsx, lsy, VIEW_CX, VIEW_CY, 3)) {
+                e.hp -= blade_dmg();
+                hit_any = true;
+            }
+        }
+        if (hit_any) action_msg = 'BLADE HIT';
+        else action_msg = 'BLADE MISS';
     }
 }
 
 function fire_missile() {
-    if (w_missile_count <= 0 || ammo_rockets <= 0) return;
+    if (w_missile_count <= 0 || ammo_rockets <= 0) {
+        action_msg = 'NO MISSILES';
+        return;
+    }
     if (missile_lock < MISSILE_LOCK_TIME) {
-        action_msg = 'NO LOCK';
+        action_msg = 'NO LOCK (' + Math.floor(missile_lock * 100 / MISSILE_LOCK_TIME) + '%)';
         return;
     }
     if (current_target < 0 || current_target >= enemies.length ||
