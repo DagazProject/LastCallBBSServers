@@ -1,14 +1,13 @@
 "use strict";
 /**
  * @file PONG (for Last Call BBS)
- * @version 0.2
+ * @version 0.3
  *
  * Modes:
- *   - VS CPU (Easy / Normal / Hard) — bot controls the right paddle
- *   - 2 Players — Up/Down (P1) vs W/S (P2)
+ *   - VS CPU (Easy / Normal / Hard) — bot controls LEFT paddle, human controls RIGHT
+ *   - 2 Players — P1 (RIGHT) uses Up/Down, P2 (LEFT) uses W/S
  *
- * v0.2: Added mode-select menu, 2-player mode (bot is optional),
- *       CPU difficulty levels, hotkey M to return to menu.
+ * v0.3: Sides swapped — right paddle is Player 1 (Arrows), left is CPU or P2 (W/S).
  */
 
 // ---------- Key codes ----------
@@ -72,10 +71,10 @@ let right_paddle_y = 8;
 let left_glide = 0,  left_glide_dir  = 0;
 let right_glide = 0, right_glide_dir = 0;
 
-let player_score = 0;
-let ai_score = 0;
+let left_score  = 0;   // LEFT  = CPU or P2
+let right_score = 0;   // RIGHT = YOU or P1
 let running = 1;
-let winner = 0;   // 0 = none, 1 = left, 2 = right
+let winner = 0;   // 0 = none, 1 = right (YOU/P1), 2 = left (CPU/P2)
 
 function getName() { return 'Pong'; }
 function fromChr(c) { return String.fromCharCode(c); }
@@ -103,8 +102,8 @@ function reset_ball(serving_to_left) {
 }
 
 function reset_match() {
-    player_score = 0;
-    ai_score = 0;
+    left_score = 0;
+    right_score = 0;
     left_paddle_y = 8;
     right_paddle_y = 8;
     left_glide = right_glide = 0;
@@ -159,26 +158,29 @@ function update_ball() {
     if (ball_y >= FIELD_Y_MAX) { ball_y = FIELD_Y_MAX; ball_vy = -Math.abs(ball_vy); }
 
     if (ball_x < FIELD_X_MIN) {
-        ai_score++;
-        if (ai_score >= WIN_SCORE) { winner = 2; running = 0; }
+        // Ball went past LEFT paddle -> RIGHT side scores
+        right_score++;
+        if (right_score >= WIN_SCORE) { winner = 1; running = 0; }
         else reset_ball(true);
     } else if (ball_x > FIELD_X_MAX) {
-        player_score++;
-        if (player_score >= WIN_SCORE) { winner = 1; running = 0; }
+        // Ball went past RIGHT paddle -> LEFT side scores
+        left_score++;
+        if (left_score >= WIN_SCORE) { winner = 2; running = 0; }
         else reset_ball(false);
     }
 }
 
 function update_ai() {
+    // AI now controls LEFT paddle
     let target_y;
-    if (ball_vx > 0 && ball_x > 26) target_y = ball_y - 1;
+    if (ball_vx < 0 && ball_x < 26) target_y = ball_y - 1;
     else                            target_y = 8;
     target_y = clamp_paddle(target_y);
 
     let speed = AI_SPEEDS[bot_difficulty];
-    if (right_paddle_y < target_y - 0.5)      right_paddle_y += speed;
-    else if (right_paddle_y > target_y + 0.5) right_paddle_y -= speed;
-    right_paddle_y = clamp_paddle(right_paddle_y);
+    if (left_paddle_y < target_y - 0.5)      left_paddle_y += speed;
+    else if (left_paddle_y > target_y + 0.5) left_paddle_y -= speed;
+    left_paddle_y = clamp_paddle(left_paddle_y);
 }
 
 function update_left_player() {
@@ -206,9 +208,9 @@ function onUpdate() {
     }
 
     if (running) {
-        update_left_player();
-        if (game_mode == MODE_VS_CPU) update_ai();
-        else                          update_right_player();
+        update_right_player();          // Human / P1 always on RIGHT
+        if (game_mode == MODE_VS_CPU) update_ai();          // CPU on LEFT
+        else                          update_left_player(); // P2 on LEFT
 
         if (serve_delay > 0) serve_delay--;
         else                 update_ball();
@@ -223,17 +225,17 @@ function onUpdate() {
     drawText('O', 15, Math.floor(ball_x), Math.floor(ball_y));
 
     // Sidebar
-    let left_label  = (game_mode == MODE_VS_CPU) ? 'YOU' : 'P1';
-    let right_label = (game_mode == MODE_VS_CPU) ? 'CPU' : 'P2';
-    drawText(left_label  + ': ' + player_score, 10, 43, 0);
-    drawText(right_label + ': ' + ai_score,     12, 43, 1);
+    let left_label  = (game_mode == MODE_VS_CPU) ? 'CPU' : 'P2';
+    let right_label = (game_mode == MODE_VS_CPU) ? 'YOU' : 'P1';
+    drawText(left_label  + ': ' + left_score,  10, 43, 0);
+    drawText(right_label + ': ' + right_score, 12, 43, 1);
     if (game_mode == MODE_VS_CPU) {
         drawText(DIFF_NAMES[bot_difficulty], 14, 43, 2);
         drawText('Up/Down  ', 14, 43, 4);
         drawText(' Move    ', 14, 43, 5);
     } else {
-        drawText('P1: Up/Dn', 10, 43, 4);
-        drawText('P2: W/S  ', 12, 43, 5);
+        drawText('P2: W/S  ', 10, 43, 4);
+        drawText('P1: Up/Dn', 12, 43, 5);
     }
 
     drawText('First To ' + WIN_SCORE, 14, 43, 7);
@@ -311,23 +313,23 @@ function onInput(key) {
         return;
     }
 
-    // Left paddle: Up / Down (both modes)
+    // RIGHT paddle (Player 1 / Human): Up / Down
     if (key == KEY_UP) {
-        left_glide_dir = -1;
-        left_glide = PADDLE_GLIDE_FRAMES;
+        right_glide_dir = -1;
+        right_glide = PADDLE_GLIDE_FRAMES;
     } else if (key == KEY_DOWN) {
-        left_glide_dir = 1;
-        left_glide = PADDLE_GLIDE_FRAMES;
+        right_glide_dir = 1;
+        right_glide = PADDLE_GLIDE_FRAMES;
     }
 
-    // Right paddle: W / S, only in 2P mode
+    // LEFT paddle (P2): W / S, only in 2P mode
     if (game_mode == MODE_2P) {
-        if (key == KEY_W) {
-            right_glide_dir = -1;
-            right_glide = PADDLE_GLIDE_FRAMES;
-        } else if (key == KEY_S) {
-            right_glide_dir = 1;
-            right_glide = PADDLE_GLIDE_FRAMES;
+        if (key == KEY_W || key == 87) {
+            left_glide_dir = -1;
+            left_glide = PADDLE_GLIDE_FRAMES;
+        } else if (key == KEY_S || key == 83) {
+            left_glide_dir = 1;
+            left_glide = PADDLE_GLIDE_FRAMES;
         }
     }
 }
